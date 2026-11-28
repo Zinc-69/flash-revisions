@@ -5,7 +5,7 @@ const DB_NAME = 'flash-local-v1';
 const DB_VERSION = 1;
 const MAX_FILE_BYTES = 60 * 1024 * 1024;
 const DAY = 24 * 60 * 60 * 1000;
-const PROMPT_IA = `Tu es un expert en pédagogie et en répétition espacée. Transforme mon cours en flashcards précises, autonomes et utiles pour mémoriser activement.\n\nRÈGLES :\n- Une seule connaissance importante par carte.\n- Questions claires, sans ambiguïté, compréhensibles sans relire le cours.\n- Réponses courtes mais suffisamment exactes ; conserve les définitions, dates, formules, unités et nuances importantes.\n- Évite les questions trop larges, les doublons et les réponses qui ne répondent pas directement à la question.\n- Pour une formule, demande aussi la signification des variables et les conditions d'utilisation si elles sont importantes.\n- N'invente aucune information. Si le cours est incomplet, reste fidèle au document.\n- Ajoute quelques tags utiles, séparés par des points-virgules.\n- Réponds uniquement avec le format FLASH v1 ci-dessous, sans introduction, sans conclusion et sans bloc de code.\n\nFORMAT OBLIGATOIRE :\n#FLASHCARDS:1\n#SUBJECT: Matière\n#CHAPTER: Chapitre\n#DECK: Nom de la pile\n##CARD\nQ: Question\nA: Réponse\nTAGS: tag1; tag2\n##CARD\nQ: Deuxième question\nA: Deuxième réponse\nTAGS: tag1\n\nCOURS À TRANSFORMER :\n[COLLE ICI TON COURS]`;
+const PROMPT_IA = `Tu es un expert en pédagogie et en répétition espacée. Transforme mon cours en flashcards précises, autonomes et utiles pour mémoriser activement.\n\nRÈGLES :\n- Une seule connaissance importante par carte.\n- Questions claires, sans ambiguïté, compréhensibles sans relire le cours.\n- Réponses courtes mais suffisamment exactes ; conserve les définitions, dates, formules, unités et nuances importantes.\n- Évite les questions trop larges, les doublons et les réponses qui ne répondent pas directement à la question.\n- Pour une formule, demande aussi la signification des variables et les conditions d'utilisation si elles sont importantes.\n- N'invente aucune information. Si le cours est incomplet, reste fidèle au document.\n- Ajoute quelques tags utiles, séparés par des points-virgules.\n- Réponds uniquement avec le format FLASH v2 ci-dessous, sans introduction, sans conclusion et sans bloc de code.\n\nFORMAT OBLIGATOIRE :\n#FLASHCARDS:2\n#SUBJECT: Matière\n#CHAPTER: Chapitre\n##CARD\nQ: Question\nA: Réponse\nTAGS: tag1; tag2\n##CARD\nQ: Deuxième question\nA: Deuxième réponse\nTAGS: tag1\n\nCOURS À TRANSFORMER :\n[COLLE ICI TON COURS]`;
 
 let dbPromise;
 let allCards = [];
@@ -16,6 +16,9 @@ let editingCardId = null;
 let createMode = 'manual';
 let libraryQuery = '';
 let selectedDeckId = null;
+let reviewSession = { reviewed: 0, total: 0 };
+let createBatch = { count: 0, subject: '', chapter: '', deckId: null };
+let storagePersisted = null;
 const objectUrls = new Map();
 
 const main = document.getElementById('main-content');
@@ -77,7 +80,37 @@ async function dbDelete(storeName, key) {
 }
 
 async function refreshData() {
-  [allCards, allDecks] = await Promise.all([dbGetAll('cards'), dbGetAll('decks')]);
+  let [cards, decks] = await Promise.all([dbGetAll('cards'), dbGetAll('decks')]);
+
+  // V1 allowed several named piles for the same subject/chapter. V2 merges
+  // those legacy piles into one subject + chapter group without deleting cards.
+  const canonicalByGroup = new Map();
+  const redirect = new Map();
+  const duplicateDeckIds = [];
+  const normalize = (value, fallback) => String(value || fallback).trim().normalize('NFC').replace(/\s+/g, ' ').toLocaleLowerCase('fr');
+  for (const deck of decks) {
+    const groupKey = `${normalize(deck.subject, 'Sans matière')}\u0000${normalize(deck.chapter, 'Sans chapitre')}`;
+    const canonical = canonicalByGroup.get(groupKey);
+    if (!canonical) canonicalByGroup.set(groupKey, deck);
+    else {
+      redirect.set(deck.id, canonical.id);
+      duplicateDeckIds.push(deck.id);
+    }
+  }
+  if (redirect.size) {
+    for (const card of cards) {
+      const targetId = redirect.get(card.deckId);
+      if (targetId) {
+        card.deckId = targetId;
+        await dbPut('cards', card);
+      }
+    }
+    for (const duplicateId of duplicateDeckIds) await dbDelete('decks', duplicateId);
+    decks = decks.filter((deck) => !duplicateDeckIds.includes(deck.id));
+  }
+
+  allCards = cards;
+  allDecks = decks;
   allCards.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
   allDecks.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
   updateNavCount();
@@ -138,16 +171,33 @@ function updateNavCount() {
 }
 
 function setView(nextView) {
-  window.__flashReviewFilter = null;
+  if (nextView !== 'review') window.__flashReviewFilter = null;
+  if (nextView === 'review') {
+    window.__flashReviewFilter = null;
+    const due = getDueCards();
+    reviewSession = { reviewed: 0, total: due.length };
+    reviewRevealed = false;
+  }
+  if (nextView === 'create') {
+    selectedDeckId = null;
+    editingCardId = null;
+    createMode = 'manual';
+    createBatch = { count: 0, subject: '', chapter: '', deckId: null };
+  } else if (nextView !== 'library') {
+    selectedDeckId = null;
+  }
   view = nextView;
-  selectedDeckId = null;
   document.querySelectorAll('.nav-item').forEach((button) => button.classList.toggle('active', button.dataset.view === nextView));
   render();
   window.scrollTo(0, 0);
 }
 
 function getDeck(deckId) { return allDecks.find((deck) => deck.id === deckId) || null; }
-function getDeckName(deckId) { return getDeck(deckId)?.name || 'Pile supprimée'; }
+function getDeckName(deckId) {
+  const deck = getDeck(deckId);
+  return deck ? `${deck.subject} · ${deck.chapter}` : 'Classement indisponible';
+}
+function deckTitle(deck) { return `${deck.subject || 'Sans matière'} · ${deck.chapter || 'Sans chapitre'}`; }
 
 function getCardUrl(cardId, side, index, media) {
   const key = `${cardId}-${side}-${index}`;
@@ -189,45 +239,32 @@ function render() {
   else if (view === 'review') renderReview();
   else if (view === 'library') renderLibrary();
   else if (view === 'create') renderCreate();
-  else if (view === 'stats') renderStats();
+  else if (view === 'settings') renderSettings();
 }
 
 function renderHome() {
   const due = getDueCards();
-  const mastered = allCards.filter((card) => (card.interval || 0) >= 21 && (card.repetitions || 0) >= 4).length;
-  const todayStart = new Date(); todayStart.setHours(0, 0, 0, 0);
-  const reviewedToday = allCards.filter((card) => (card.lastReviewedAt || 0) >= todayStart.getTime()).length;
-  const percentage = allCards.length ? Math.round((mastered / allCards.length) * 100) : 0;
-  const recentDecks = [...allDecks].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 3);
-
+  const recentDecks = [...allDecks].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 4);
   main.innerHTML = `
     <div class="page-heading"><div><div class="eyebrow">TON ESPACE DE RÉVISION</div><h1>Bonjour.</h1><p class="subtitle">${esc(fullDateLabel())} · Avance à ton rythme.</p></div></div>
     <section class="hero-card">
       <div class="hero-top"><span class="hero-label">Pile du jour</span><span class="hero-date">Toutes matières confondues</span></div>
       <div class="hero-number">${due.length}</div><div class="hero-caption">${due.length === 1 ? 'carte à réviser maintenant' : 'cartes à réviser maintenant'}</div>
-      <div class="hero-footer"><span class="hero-meta">${allCards.length} cartes dans ${allDecks.length} piles</span><button class="primary-button" data-action="start-review" ${due.length ? '' : 'disabled'}>Commencer <span>→</span></button></div>
-    </section>
-    <section class="section"><div class="section-head"><h2>Vue d'ensemble</h2><button class="section-link" data-view="stats">Voir les stats →</button></div>
-      <div class="stat-grid">
-        <div class="stat-card"><div class="stat-value">${allCards.length}</div><div class="stat-label">Cartes créées</div></div>
-        <div class="stat-card"><div class="stat-value">${reviewedToday}</div><div class="stat-label">Révisées aujourd'hui</div></div>
-        <div class="stat-card"><div class="stat-value">${mastered}</div><div class="stat-label">Bien maîtrisées</div></div>
-      </div>
-      <div class="stat-card" style="margin-top:9px"><div style="display:flex;justify-content:space-between;gap:8px;font-size:11px"><strong>Maîtrise globale</strong><span style="color:var(--blue)">${percentage}%</span></div><div class="progress-track"><div class="progress-fill" style="width:${percentage}%"></div></div></div>
+      <div class="hero-footer"><span class="hero-meta">${allCards.length} cartes · ${allDecks.length} chapitres</span><button class="primary-button" data-action="start-review" ${due.length ? '' : 'disabled'}>Commencer <span>→</span></button></div>
     </section>
     <section class="section"><div class="section-head"><h2>Accès rapide</h2></div><div class="quick-actions">
-      <button class="action-card" data-view="create"><span class="action-icon">＋</span><span><strong>Créer des cartes</strong><small>Manuellement ou par IA</small></span></button>
-      <button class="action-card" data-view="library"><span class="action-icon">▦</span><span><strong>Ma bibliothèque</strong><small>Matières et chapitres</small></span></button>
+      <button class="action-card" data-view="create"><span class="action-icon">＋</span><span><strong>Créer des cartes</strong><small>À la main ou avec l'IA</small></span></button>
+      <button class="action-card" data-view="library"><span class="action-icon">▦</span><span><strong>Bibliothèque</strong><small>Matières et chapitres</small></span></button>
     </div></section>
-    <section class="section"><div class="section-head"><h2>Mes piles récentes</h2><button class="section-link" data-view="library">Tout voir →</button></div>
-      ${recentDecks.length ? `<div class="deck-list">${recentDecks.map((deck) => deckRowHTML(deck)).join('')}</div>` : `<div class="empty-state"><div class="empty-icon">▤</div><h3>Ta bibliothèque est prête.</h3><p>Crée ta première pile pour commencer à construire ton espace de révision.</p><button class="primary-button" data-view="create">Créer ma première pile</button></div>`}
+    <section class="section"><div class="section-head"><h2>Mes chapitres</h2><button class="section-link" data-view="library">Tout voir →</button></div>
+      ${recentDecks.length ? `<div class="deck-list">${recentDecks.map((deck) => deckRowHTML(deck)).join('')}</div>` : `<div class="empty-state"><div class="empty-icon">▤</div><h3>Ta bibliothèque est prête.</h3><p>Crée tes premières cartes pour construire ton espace de révision.</p><button class="primary-button" data-view="create">Créer des cartes</button></div>`}
     </section>`;
 }
 
 function deckRowHTML(deck) {
   const cards = allCards.filter((card) => card.deckId === deck.id);
   const due = cards.filter((card) => (card.dueAt || 0) <= Date.now()).length;
-  return `<div class="deck-card"><div class="deck-symbol">▤</div><div class="deck-info"><strong>${esc(deck.name)}</strong><small>${esc(deck.subject)} · ${esc(deck.chapter)} · ${cards.length} cartes</small></div><span class="deck-due">${due ? `${due} dues` : 'À jour'}</span></div>`;
+  return `<button class="deck-card deck-card-button" data-action="open-deck" data-id="${esc(deck.id)}"><div class="deck-symbol">▤</div><div class="deck-info"><strong>${esc(deck.chapter || 'Sans chapitre')}</strong><small>${esc(deck.subject)} · ${cards.length} cartes</small></div><span class="deck-due">${due ? `${due} dues` : 'À jour'}</span></button>`;
 }
 
 function renderReview() {
@@ -235,18 +272,21 @@ function renderReview() {
   if (!due.length) {
     const deckFilterActive = window.__flashReviewFilter instanceof Set;
     main.innerHTML = deckFilterActive
-      ? `<div class="page-heading"><div><div class="eyebrow">RÉVISION DE LA PILE</div><h1>Pile terminée.</h1><p class="subtitle">Tu as terminé les cartes dues de cette pile.</p></div></div><div class="empty-state" style="margin-top:30px"><div class="empty-icon">✓</div><h3>Bien joué.</h3><p>Tu peux revenir à la pile globale pour continuer les révisions d'autres matières.</p><button class="primary-button" data-action="clear-review-filter">Continuer avec la pile du jour</button></div>`
+      ? `<div class="page-heading"><div><div class="eyebrow">RÉVISION DU CHAPITRE</div><h1>Chapitre terminé.</h1><p class="subtitle">Tu as terminé les cartes dues de ce chapitre.</p></div></div><div class="empty-state" style="margin-top:30px"><div class="empty-icon">✓</div><h3>Bien joué.</h3><p>Tu peux revenir à la pile globale pour continuer les révisions d'autres matières.</p><button class="primary-button" data-action="clear-review-filter">Continuer avec la pile du jour</button></div>`
       : `<div class="page-heading"><div><div class="eyebrow">RÉVISION ESPACÉE</div><h1>Tout est à jour.</h1><p class="subtitle">Tu as terminé les cartes qui étaient dues. Les prochaines reviendront automatiquement.</p></div></div>
-      <div class="empty-state" style="margin-top:30px"><div class="empty-icon">✓</div><h3>Bien joué.</h3><p>Aucune flashcard ne nécessite ton attention pour le moment. Tu peux créer de nouvelles cartes ou revoir librement un chapitre.</p><button class="primary-button" data-view="library">Ouvrir ma bibliothèque</button></div>
-      <section class="section"><div class="quick-actions"><button class="action-card" data-view="create"><span class="action-icon">＋</span><span><strong>Ajouter des cartes</strong><small>Continuer à apprendre</small></span></button><button class="action-card" data-view="stats"><span class="action-icon">⌁</span><span><strong>Consulter mes stats</strong><small>Voir ma progression</small></span></button></div></section>`;
+      <div class="empty-state" style="margin-top:30px"><div class="empty-icon">✓</div><h3>Bien joué.</h3><p>Aucune carte n'est due pour le moment. Les cartes marquées « Encore » reviendront dans 10 minutes.</p><button class="primary-button" data-view="library">Ouvrir ma bibliothèque</button></div>
+      <section class="section"><div class="quick-actions"><button class="action-card" data-view="create"><span class="action-icon">＋</span><span><strong>Ajouter des cartes</strong><small>Continuer à apprendre</small></span></button><button class="action-card" data-view="library"><span class="action-icon">▦</span><span><strong>Bibliothèque</strong><small>Parcourir les chapitres</small></span></button></div></section>`;
     return;
   }
   const card = due[0];
   const deck = getDeck(card.deckId);
-  const progress = Math.round((1 / due.length) * 100);
+  if (!reviewSession.total) reviewSession = { reviewed: 0, total: due.length };
   const specificPile = window.__flashReviewFilter instanceof Set;
-  main.innerHTML = `<div class="page-heading"><div><div class="eyebrow">${specificPile ? 'RÉVISION DE CETTE PILE' : 'PILE GLOBALE · RÉVISION'}</div><h1>${specificPile ? 'Continue ta pile.' : 'À toi de jouer.'}</h1><p class="subtitle">${specificPile ? 'Tu révises uniquement les cartes dues de cette pile.' : 'Les cartes dues de toutes tes matières sont regroupées ici.'}</p></div></div>
-    <div class="review-progress"><span>Carte ${index} sur ${due.length}</span><div class="progress-track"><div class="progress-fill" style="width:${progress}%"></div></div><span>${due.length} restantes</span></div>
+  const sessionTotal = Math.max(reviewSession.total, reviewSession.reviewed + due.length, 1);
+  const position = Math.min(reviewSession.reviewed + 1, sessionTotal);
+  const progress = Math.min(100, Math.round((reviewSession.reviewed / sessionTotal) * 100));
+  main.innerHTML = `<div class="page-heading"><div><div class="eyebrow">${specificPile ? 'RÉVISION DE CE CHAPITRE' : 'RÉVISION ESPACÉE'}</div><h1>${specificPile ? 'Continue.' : 'À toi de jouer.'}</h1><p class="subtitle">${specificPile ? 'Tu révises les cartes dues de ce chapitre.' : 'Toutes les matières sont regroupées dans une seule session.'}</p></div></div>
+    <div class="review-progress"><span>Carte ${position} sur ${sessionTotal}</span><div class="progress-track"><div class="progress-fill" style="width:${progress}%"></div></div><span>${due.length} restantes</span></div>
     <div class="card-stack"><article class="flashcard">
       <div class="card-meta"><span class="card-tag">${esc(deck ? `${deck.subject} · ${deck.chapter}` : 'Sans dossier')}</span><span>${card.repetitions || 0} réussite(s)</span></div>
       <div class="card-side-label">QUESTION</div>${cardSideHTML(card, 'question')}
@@ -301,6 +341,7 @@ async function rateCurrentCard(rating) {
     card.dueAt = now + nextDays * DAY;
   }
   await dbPut('cards', card);
+  reviewSession.reviewed += 1;
   await refreshData();
   reviewRevealed = false;
   renderReview();
@@ -310,7 +351,7 @@ async function rateCurrentCard(rating) {
 function renderLibrary() {
   if (selectedDeckId) { renderDeckDetail(selectedDeckId); return; }
   const query = libraryQuery.trim().toLocaleLowerCase('fr');
-  const filtered = allDecks.filter((deck) => !query || [deck.name, deck.subject, deck.chapter].some((value) => String(value).toLocaleLowerCase('fr').includes(query)) || allCards.some((card) => card.deckId === deck.id && `${card.question} ${card.answer}`.toLocaleLowerCase('fr').includes(query)));
+  const filtered = allDecks.filter((deck) => !query || [deck.subject, deck.chapter].some((value) => String(value).toLocaleLowerCase('fr').includes(query)) || allCards.some((card) => card.deckId === deck.id && `${card.question} ${card.answer}`.toLocaleLowerCase('fr').includes(query)));
   const subjects = [...new Set(filtered.map((deck) => deck.subject || 'Sans matière'))].sort((a, b) => a.localeCompare(b, 'fr'));
   let groups = '';
   for (const subject of subjects) {
@@ -322,13 +363,13 @@ function renderLibrary() {
       groups += subjectDecks.filter((deck) => (deck.chapter || 'Sans chapitre') === chapter).map((deck) => {
         const cards = allCards.filter((card) => card.deckId === deck.id);
         const due = cards.filter((card) => (card.dueAt || 0) <= Date.now()).length;
-        return `<div class="library-deck"><div class="library-deck-top"><div class="deck-symbol">▤</div><div class="deck-info" data-action="open-deck" data-id="${esc(deck.id)}"><strong>${esc(deck.name)}</strong><small>${cards.length} cartes · ${due} à réviser</small></div><div class="mini-actions"><button class="mini-button" title="Ajouter une carte" data-action="add-to-deck" data-id="${esc(deck.id)}">＋</button><button class="mini-button" title="Supprimer la pile" data-action="delete-deck" data-id="${esc(deck.id)}">×</button></div></div></div>`;
+        return `<div class="library-deck"><div class="library-deck-top"><div class="deck-symbol">▤</div><div class="deck-info" data-action="open-deck" data-id="${esc(deck.id)}"><strong>${esc(deck.chapter)}</strong><small>${cards.length} cartes · ${due} à réviser</small></div><div class="mini-actions"><button class="mini-button" title="Ajouter une carte" data-action="add-to-deck" data-id="${esc(deck.id)}">＋</button><button class="mini-button" title="Supprimer le chapitre" data-action="delete-deck" data-id="${esc(deck.id)}">×</button></div></div></div>`;
       }).join('');
     }
   }
-  main.innerHTML = `<div class="page-heading"><div><div class="eyebrow">TON ORGANISATION</div><h1>Bibliothèque.</h1><p class="subtitle">Classe tes cartes par matière, chapitre et pile.</p></div><button class="primary-button" data-view="create">＋ Créer</button></div>
-    <div class="search-row"><input class="search-input" id="library-search" type="search" placeholder="Rechercher une matière, pile ou carte…" value="${esc(libraryQuery)}" autocomplete="off"></div>
-    ${filtered.length ? groups : `<div class="empty-state"><div class="empty-icon">⌕</div><h3>${allDecks.length ? 'Aucun résultat.' : 'Aucune pile pour le moment.'}</h3><p>${allDecks.length ? 'Essaie un autre terme de recherche.' : 'Crée une matière et une première pile pour organiser tes révisions.'}</p>${allDecks.length ? '' : '<button class="primary-button" data-view="create">Créer une pile</button>'}</div>`}`;
+  main.innerHTML = `<div class="page-heading"><div><div class="eyebrow">TON ORGANISATION</div><h1>Bibliothèque.</h1><p class="subtitle">Retrouve tes cartes par matière et par chapitre.</p></div><button class="primary-button" data-view="create">＋ Créer</button></div>
+    <div class="search-row"><input class="search-input" id="library-search" type="search" placeholder="Rechercher une matière, un chapitre ou une carte…" value="${esc(libraryQuery)}" autocomplete="off"></div>
+    ${filtered.length ? groups : `<div class="empty-state"><div class="empty-icon">⌕</div><h3>${allDecks.length ? 'Aucun résultat.' : 'Aucun chapitre pour le moment.'}</h3><p>${allDecks.length ? 'Essaie un autre terme de recherche.' : 'Crée une matière et un chapitre pour organiser tes cartes.'}</p>${allDecks.length ? '' : '<button class="primary-button" data-view="create">Créer des cartes</button>'}</div>`}`;
   const search = document.getElementById('library-search');
   search?.addEventListener('input', (event) => { libraryQuery = event.target.value; const start = event.target.selectionStart; renderLibrary(); const next = document.getElementById('library-search'); next.focus(); next.setSelectionRange(start, start); });
 }
@@ -337,9 +378,9 @@ function renderDeckDetail(deckId) {
   const deck = getDeck(deckId);
   if (!deck) { selectedDeckId = null; renderLibrary(); return; }
   const cards = allCards.filter((card) => card.deckId === deckId);
-  main.innerHTML = `<div class="page-heading"><div><div class="eyebrow">${esc(deck.subject)} · ${esc(deck.chapter)}</div><h1>${esc(deck.name)}</h1><p class="subtitle">${cards.length} flashcard(s) dans cette pile.</p></div><button class="ghost-button" data-action="back-library">← Retour</button></div>
-    <div class="form-actions" style="margin-bottom:18px"><button class="primary-button" data-action="add-to-deck" data-id="${esc(deckId)}">＋ Ajouter une carte</button><button class="secondary-button" data-action="review-deck" data-id="${esc(deckId)}">Réviser cette pile</button></div>
-    ${cards.length ? cards.map((card) => `<div class="library-deck"><div class="library-deck-top"><div class="deck-info"><strong>${esc(card.question.slice(0, 105))}${card.question.length > 105 ? '…' : ''}</strong><small>${card.repetitions || 0} réussite(s) · prochaine révision : ${dateLabel(card.dueAt)}</small></div><div class="mini-actions"><button class="mini-button" title="Modifier" data-action="edit-card" data-id="${esc(card.id)}">✎</button><button class="mini-button" title="Supprimer" data-action="delete-card" data-id="${esc(card.id)}">×</button></div></div></div>`).join('') : `<div class="empty-state"><div class="empty-icon">＋</div><h3>Cette pile est vide.</h3><p>Ajoute ta première question et sa réponse.</p></div>`}`;
+  main.innerHTML = `<div class="page-heading"><div><div class="eyebrow">${esc(deck.subject)}</div><h1>${esc(deck.chapter)}</h1><p class="subtitle">${cards.length} flashcard(s) dans ce chapitre.</p></div><button class="ghost-button" data-action="back-library">← Retour</button></div>
+    <div class="form-actions" style="margin-bottom:18px"><button class="primary-button" data-action="add-to-deck" data-id="${esc(deckId)}">＋ Ajouter une carte</button><button class="secondary-button" data-action="review-deck" data-id="${esc(deckId)}">Réviser ce chapitre</button></div>
+    ${cards.length ? cards.map((card) => `<div class="library-deck"><div class="library-deck-top"><div class="deck-info"><strong>${esc(card.question.slice(0, 105))}${card.question.length > 105 ? '…' : ''}</strong><small>${card.repetitions || 0} réussite(s) · prochaine révision : ${dateLabel(card.dueAt)}</small></div><div class="mini-actions"><button class="mini-button" title="Modifier" data-action="edit-card" data-id="${esc(card.id)}">✎</button><button class="mini-button" title="Supprimer" data-action="delete-card" data-id="${esc(card.id)}">×</button></div></div></div>`).join('') : `<div class="empty-state"><div class="empty-icon">＋</div><h3>Ce chapitre est vide.</h3><p>Ajoute ta première question et sa réponse.</p></div>`}`;
 }
 
 function renderCreate() {
@@ -355,15 +396,16 @@ function renderCreate() {
 }
 
 function renderManualForm(edit, editDeck, selectedDeck) {
-  const subject = editDeck?.subject || selectedDeck?.subject || '';
-  const chapter = editDeck?.chapter || selectedDeck?.chapter || '';
-  const deckName = editDeck?.name || selectedDeck?.name || '';
+  const subject = editDeck?.subject || createBatch.subject || selectedDeck?.subject || '';
+  const chapter = editDeck?.chapter || createBatch.chapter || selectedDeck?.chapter || '';
+  const formActions = edit
+    ? `<div class="form-actions"><button class="primary-button" type="submit">Enregistrer les modifications</button><button class="secondary-button" type="button" data-action="cancel-edit">Annuler</button></div>`
+    : `<div class="batch-status">${createBatch.count ? `${createBatch.count} carte(s) enregistrée(s) dans cette session.` : 'Ajoute autant de cartes que nécessaire.'}</div><div class="form-actions"><button class="primary-button" type="submit">Enregistrer et ajouter la suivante</button><button class="secondary-button" type="button" data-action="finish-create">Terminer</button></div>`;
   return `<form id="manual-card-form" class="form-card">
     <div class="form-grid">
       <div class="field"><label for="subject">Matière</label><input id="subject" name="subject" required maxlength="60" placeholder="Ex. : Physique-chimie" value="${esc(subject)}"></div>
       <div class="field"><label for="chapter">Chapitre</label><input id="chapter" name="chapter" required maxlength="80" placeholder="Ex. : Les ondes" value="${esc(chapter)}"></div>
     </div>
-    <div class="field"><label for="deck-name">Nom de la pile</label><input id="deck-name" name="deckName" required maxlength="80" placeholder="Ex. : Définitions et formules" value="${esc(deckName)}"></div>
     <hr class="separator">
     <div class="field"><label for="question">Question</label><textarea id="question" name="question" required placeholder="Écris une question précise…">${esc(edit?.question || '')}</textarea></div>
     <div class="field"><label for="question-media">Médias de la question</label><input class="file-input" id="question-media" name="questionMedia" type="file" accept="image/*,audio/*,video/*" multiple><small>Photos, sons ou vidéos depuis ton iPhone. 60 Mo maximum par fichier.</small></div>
@@ -373,19 +415,22 @@ function renderManualForm(edit, editDeck, selectedDeck) {
     <div class="field"><label for="answer-media">Médias de la réponse</label><input class="file-input" id="answer-media" name="answerMedia" type="file" accept="image/*,audio/*,video/*" multiple><small>Tu peux joindre plusieurs fichiers.</small></div>
     <div class="field"><label for="answer-links">Liens de la réponse (facultatif)</label><input id="answer-links" name="answerLinks" placeholder="https://… (un lien par ligne)" value="${esc((edit?.answerLinks || []).join('\n'))}"></div>
     <div class="field"><label for="tags">Tags (facultatif)</label><input id="tags" name="tags" placeholder="Définition ; formule ; dates" value="${esc((edit?.tags || []).join('; '))}"></div>
-    <div class="form-actions"><button class="primary-button" type="submit">${edit ? 'Enregistrer les modifications' : 'Créer la flashcard'}</button><button class="secondary-button" type="button" data-action="cancel-edit">Annuler</button></div>
+    ${formActions}
     ${edit ? '<p class="inline-note" style="margin-top:12px">Les fichiers déjà attachés sont conservés. Les nouveaux fichiers seront ajoutés aux existants.</p>' : ''}
   </form>
-  <div class="section"><div class="format-box"><strong style="font-size:11px">Tu veux générer plusieurs cartes avec une IA ?</strong><p class="inline-note" style="margin:7px 0 0">Passe dans l'onglet « Import texte / IA ». Tu y trouveras le format FLASH et un prompt prêt à copier.</p><button class="section-link" style="padding:9px 0 0" data-action="create-mode" data-mode="bulk">Voir le format d'import →</button></div></div>`;
+  ${edit ? '' : `<div class="section"><div class="format-box"><strong style="font-size:11px">Créer automatiquement avec l'IA</strong><p class="inline-note" style="margin:7px 0 0">Colle un lot de flashcards générées à partir de ton cours, sans les saisir une par une.</p><button class="section-link" style="padding:9px 0 0" data-action="create-mode" data-mode="bulk">Utiliser l'import texte →</button></div></div>`}`;
 }
 
 function renderBulkForm(selectedDeck) {
+  const subject = selectedDeck?.subject || createBatch.subject || '';
+  const chapter = selectedDeck?.chapter || createBatch.chapter || '';
+  const example = `#FLASHCARDS:2\n#SUBJECT: Physique-chimie\n#CHAPTER: Les ondes\n##CARD\nQ: Qu'est-ce qu'une onde mécanique ?\nA: La propagation d'une perturbation dans un milieu matériel, sans transport global de matière.\nTAGS: définition; cours\n##CARD\nQ: ...\nA: ...`;
+  const prefill = subject || chapter ? `#FLASHCARDS:2\n#SUBJECT: ${subject || 'Matière'}\n#CHAPTER: ${chapter || 'Chapitre'}\n\n` : '';
   return `<form id="bulk-card-form" class="form-card">
-    <div class="field"><label for="bulk-text">Flashcards au format FLASH v1</label><textarea class="large" id="bulk-text" name="bulkText" required placeholder="#FLASHCARDS:1\n#SUBJECT: Physique-chimie\n#CHAPTER: Les ondes\n#DECK: Définitions\n##CARD\nQ: Qu'est-ce qu'une onde mécanique ?\nA: La propagation d'une perturbation dans un milieu matériel, sans transport global de matière.\nTAGS: définition; cours\n##CARD\nQ: ...\nA: ...">${selectedDeck ? `#FLASHCARDS:1\n#SUBJECT: ${selectedDeck.subject}\n#CHAPTER: ${selectedDeck.chapter}\n#DECK: ${selectedDeck.name}\n` : ''}</textarea><small>Colle ici la sortie de ton IA. Les champs Q et A peuvent contenir plusieurs lignes.</small></div>
-    <div class="format-box"><div style="display:flex;align-items:center;justify-content:space-between;gap:9px"><strong style="font-size:11px">Format standard FLASH v1</strong><button class="section-link" type="button" data-action="copy-format">Copier le prompt IA</button></div><pre>#FLASHCARDS:1
+    <div class="field"><label for="bulk-text">Flashcards au format FLASH v2</label><textarea class="large" id="bulk-text" name="bulkText" required placeholder="${esc(example)}">${esc(prefill)}</textarea><small>Colle ici la sortie de ton IA. Les champs Q et A peuvent contenir plusieurs lignes.</small></div>
+    <div class="format-box"><div style="display:flex;align-items:center;justify-content:space-between;gap:9px"><strong style="font-size:11px">Format standard FLASH v2</strong><button class="section-link" type="button" data-action="copy-format">Copier le prompt IA</button></div><pre>#FLASHCARDS:2
 #SUBJECT: Matière
 #CHAPTER: Chapitre
-#DECK: Nom de la pile
 ##CARD
 Q: Question
 A: Réponse
@@ -393,15 +438,15 @@ TAGS: tag1; tag2
 ##CARD
 Q: Autre question
 A: Autre réponse</pre></div>
-    <div class="notice"><span>ⓘ</span><span>Une carte commence par <strong>##CARD</strong>. Les champs Q:, A: et TAGS: sont reconnus. Les médias se joignent ensuite depuis l'éditeur manuel.</span></div>
+    <div class="notice"><span>ⓘ</span><span>La matière et le chapitre suffisent : toutes les cartes correspondantes sont regroupées automatiquement. Les médias se joignent ensuite depuis l'éditeur manuel.</span></div>
     <div class="form-actions"><button class="primary-button" type="submit">Importer les flashcards</button><button class="secondary-button" type="button" data-action="show-manual">Créer manuellement</button></div>
   </form>
-  <section class="section"><div class="section-head"><h2>Comment utiliser l'IA ?</h2></div><div class="form-card"><p class="inline-note">1. Copie le prompt FLASH v1 avec le bouton ci-dessus.</p><p class="inline-note">2. Colle-le dans ChatGPT, puis ajoute ton cours à la fin.</p><p class="inline-note">3. Demande à l'IA de respecter exactement le format.</p><p class="inline-note" style="margin-bottom:0">4. Copie le résultat complet et colle-le ici.</p></div></section>`;
+  <section class="section"><div class="section-head"><h2>Comment utiliser l'IA ?</h2></div><div class="form-card"><p class="inline-note">1. Copie le prompt FLASH v2 avec le bouton ci-dessus.</p><p class="inline-note">2. Colle-le dans ChatGPT, puis ajoute ton cours à la fin.</p><p class="inline-note">3. Demande à l'IA de respecter exactement le format.</p><p class="inline-note" style="margin-bottom:0">4. Copie le résultat complet et colle-le ici.</p></div></section>`;
 }
 
 function parseFlashText(text) {
   const lines = String(text || '').replace(/\r/g, '').split('\n');
-  const metadata = { subject: '', chapter: '', deck: '' };
+  const metadata = { subject: '', chapter: '' };
   const cards = [];
   let current = null;
   let field = null;
@@ -416,7 +461,8 @@ function parseFlashText(text) {
     let match;
     if ((match = trimmed.match(/^#SUBJECT\s*:\s*(.*)$/i))) { metadata.subject = match[1].trim(); field = null; continue; }
     if ((match = trimmed.match(/^#CHAPTER\s*:\s*(.*)$/i))) { metadata.chapter = match[1].trim(); field = null; continue; }
-    if ((match = trimmed.match(/^#DECK\s*:\s*(.*)$/i))) { metadata.deck = match[1].trim(); field = null; continue; }
+    // #DECK is intentionally ignored for compatibility with old FLASH v1 exports.
+    if (/^#DECK\s*:/i.test(trimmed)) { field = null; continue; }
     if (/^(##CARD|---CARD---)$/i.test(trimmed)) { startCard(); continue; }
     if (!current) {
       if ((match = trimmed.match(/^Q\s*:\s*(.*)$/i))) { startCard(); current.question = match[1]; field = 'question'; }
@@ -431,13 +477,13 @@ function parseFlashText(text) {
   return { metadata, cards };
 }
 
-async function findOrCreateDeck(subject, chapter, name) {
+async function findOrCreateDeck(subject, chapter) {
   const cleanSubject = subject.trim() || 'Sans matière';
   const cleanChapter = chapter.trim() || 'Sans chapitre';
-  const cleanName = name.trim() || 'Nouvelle pile';
-  let deck = allDecks.find((item) => item.subject.toLocaleLowerCase('fr') === cleanSubject.toLocaleLowerCase('fr') && item.chapter.toLocaleLowerCase('fr') === cleanChapter.toLocaleLowerCase('fr') && item.name.toLocaleLowerCase('fr') === cleanName.toLocaleLowerCase('fr'));
+  const same = (left, right) => String(left || '').trim().normalize('NFC').replace(/\s+/g, ' ').toLocaleLowerCase('fr') === String(right || '').trim().normalize('NFC').replace(/\s+/g, ' ').toLocaleLowerCase('fr');
+  let deck = allDecks.find((item) => same(item.subject, cleanSubject) && same(item.chapter, cleanChapter));
   if (!deck) {
-    deck = { id: uid(), subject: cleanSubject, chapter: cleanChapter, name: cleanName, createdAt: Date.now() };
+    deck = { id: uid(), subject: cleanSubject, chapter: cleanChapter, createdAt: Date.now() };
     await dbPut('decks', deck);
     allDecks.push(deck);
   }
@@ -463,9 +509,12 @@ function bindCreateForm() {
     const form = new FormData(manualForm);
     const question = String(form.get('question') || '').trim();
     const answer = String(form.get('answer') || '').trim();
+    const subject = String(form.get('subject') || '').trim();
+    const chapter = String(form.get('chapter') || '').trim();
+    if (!subject || !chapter) return showToast('La matière et le chapitre sont obligatoires.');
     if (!question || !answer) return showToast('La question et la réponse sont obligatoires.');
     try {
-      const deck = await findOrCreateDeck(String(form.get('subject')), String(form.get('chapter')), String(form.get('deckName')));
+      const deck = await findOrCreateDeck(subject, chapter);
       const previous = editingCardId ? allCards.find((card) => card.id === editingCardId) : null;
       const newQuestionMedia = await filesFromInput(manualForm.elements.questionMedia);
       const newAnswerMedia = await filesFromInput(manualForm.elements.answerMedia);
@@ -484,11 +533,23 @@ function bindCreateForm() {
         lastReviewedAt: previous?.lastReviewedAt || null
       };
       await dbPut('cards', card);
-      editingCardId = null;
-      selectedDeckId = deck.id;
+      // Read-after-write verification: only report success once IndexedDB returns this card.
+      const saved = await dbGet('cards', card.id);
+      if (!saved || saved.question !== question || saved.answer !== answer || saved.deckId !== deck.id) {
+        throw new Error('La carte n’a pas pu être vérifiée dans le stockage local de cet iPhone.');
+      }
       await refreshData();
-      showToast(previous ? 'Flashcard modifiée.' : 'Flashcard créée. Elle est ajoutée à ta pile du jour.');
-      view = 'library'; render();
+      selectedDeckId = deck.id;
+      if (previous) {
+        editingCardId = null;
+        view = 'library';
+        renderDeckDetail(deck.id);
+        showToast('Modifications enregistrées sur cet iPhone.');
+      } else {
+        createBatch = { count: createBatch.count + 1, subject, chapter, deckId: deck.id };
+        renderCreate();
+        showToast(`Carte enregistrée sur cet iPhone · ${createBatch.count} dans cette session.`);
+      }
     } catch (error) { showToast(error.message || 'Erreur pendant l’enregistrement.'); }
   });
 
@@ -501,8 +562,7 @@ function bindCreateForm() {
       const metadata = parsed.metadata;
       const subject = metadata.subject || 'Matière à classer';
       const chapter = metadata.chapter || 'Chapitre à classer';
-      const name = metadata.deck || `Import du ${new Date().toLocaleDateString('fr-FR')}`;
-      const deck = await findOrCreateDeck(subject, chapter, name);
+      const deck = await findOrCreateDeck(subject, chapter);
       for (const parsedCard of parsed.cards) {
         await dbPut('cards', {
           id: uid(), deckId: deck.id, question: parsedCard.question.trim(), answer: parsedCard.answer.trim(),
@@ -512,13 +572,30 @@ function bindCreateForm() {
         });
       }
       await refreshData();
-      selectedDeckId = deck.id; view = 'library'; render();
-      showToast(`${parsed.cards.length} flashcard(s) importée(s).`);
+      selectedDeckId = deck.id; view = 'library'; renderDeckDetail(deck.id);
+      showToast(`${parsed.cards.length} flashcard(s) importée(s) et enregistrée(s) sur cet iPhone.`);
     } catch (error) { showToast(error.message || 'Impossible d’importer ce texte.'); }
   });
 }
 
-function renderStats() {
+function formatBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 octet';
+  const units = ['octets', 'Ko', 'Mo', 'Go'];
+  let value = bytes, unit = 0;
+  while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
+  return `${value.toFixed(unit === 0 ? 0 : 1)} ${units[unit]}`;
+}
+
+async function verifyLocalDatabase() {
+  const key = '__flash_local_storage_test__';
+  const value = { key, value: `ok-${Date.now()}` };
+  await dbPut('settings', value);
+  const readBack = await dbGet('settings', key);
+  await dbDelete('settings', key);
+  return Boolean(readBack && readBack.value === value.value);
+}
+
+async function renderSettings() {
   const total = allCards.length;
   const due = getDueCards().length;
   const totalReviews = allCards.reduce((sum, card) => sum + (card.totalReviews || 0), 0);
@@ -527,20 +604,35 @@ function renderStats() {
   const newCards = allCards.filter((card) => !(card.repetitions || 0)).length;
   const todayStart = new Date(); todayStart.setHours(0, 0, 0, 0);
   const reviewedToday = allCards.filter((card) => (card.lastReviewedAt || 0) >= todayStart.getTime()).length;
-  main.innerHTML = `<div class="page-heading"><div><div class="eyebrow">SUIVRE SA PROGRESSION</div><h1>Statistiques.</h1><p class="subtitle">Un aperçu de ton travail et de tes connaissances.</p></div></div>
-    <div class="stat-grid"><div class="stat-card"><div class="stat-value">${total}</div><div class="stat-label">Cartes au total</div></div><div class="stat-card"><div class="stat-value">${totalReviews}</div><div class="stat-label">Révisions cumulées</div></div><div class="stat-card"><div class="stat-value">${reviewedToday}</div><div class="stat-label">Révisées aujourd'hui</div></div></div>
-    <section class="section"><div class="section-head"><h2>État de tes cartes</h2></div><div class="form-card">
-      <div class="stats-row"><strong>À réviser maintenant</strong><b style="color:var(--blue)">${due}</b></div>
-      <div class="stats-row"><span>Nouvelles cartes</span><strong>${newCards}</strong></div>
-      <div class="stats-row"><span>En cours d'apprentissage</span><strong>${learning}</strong></div>
-      <div class="stats-row" style="border:0"><span>Bien maîtrisées (21 j et 4 réussites minimum)</span><strong style="color:var(--green)">${mastered}</strong></div>
-      <div class="progress-track"><div class="progress-fill" style="width:${total ? Math.round(mastered / total * 100) : 0}%"></div></div>
-    </div></section>
-    <section class="section"><div class="section-head"><h2>Stockage et sauvegardes</h2></div><div class="form-card"><p class="inline-note">Tes cartes, fichiers audio, images et vidéos sont conservés localement dans cette application sur cet iPhone. Ils ne sont pas synchronisés automatiquement avec un autre appareil.</p>
-      <div class="notice"><span>!</span><span>Une sauvegarde JSON régulière est indispensable : elle permet de restaurer tes cartes et tes médias si tu changes d'iPhone ou si les données du navigateur sont effacées.</span></div>
-      <div class="form-actions" style="margin-top:15px"><button class="primary-button" data-action="export-backup">Exporter ma sauvegarde</button><button class="secondary-button" data-action="import-backup">Importer une sauvegarde</button></div>
-    </div></section>
-    <section class="section"><div class="section-head"><h2>À propos</h2></div><div class="form-card"><div class="stats-row"><span>Version</span><strong>FLASH 1.0</strong></div><div class="stats-row"><span>Algorithme</span><strong>SM-2 simplifié</strong></div><div class="stats-row"><span>Mode hors ligne</span><strong style="color:var(--green)">Activé après installation</strong></div><div class="stats-row" style="border:0"><span>Serveur de données</span><strong>Aucun</strong></div></div></section>
+  const media = allCards.flatMap((card) => [...(card.questionMedia || []), ...(card.answerMedia || [])]);
+  const mediaBytes = media.reduce((sum, file) => sum + (Number(file.size) || Number(file.blob?.size) || 0), 0);
+  let dbCheck = false;
+  let persistedText = 'Non indiqué par ce navigateur';
+  let browserUsage = 'Non disponible';
+  try { dbCheck = await verifyLocalDatabase(); } catch { dbCheck = false; }
+  try {
+    if (navigator.storage?.persisted) {
+      const persisted = await navigator.storage.persisted();
+      persistedText = persisted ? 'Protection accordée' : 'Protection non accordée / non prise en charge';
+    }
+    if (navigator.storage?.estimate) {
+      const estimate = await navigator.storage.estimate();
+      if (Number.isFinite(estimate.usage)) browserUsage = formatBytes(estimate.usage);
+    }
+  } catch { /* StorageManager is optional on some iOS versions. */ }
+
+  main.innerHTML = `<div class="page-heading"><div><div class="eyebrow">CONFIGURATION</div><h1>Paramètres.</h1><p class="subtitle">Progression, stockage local et sauvegardes.</p></div></div>
+    <section class="section settings-section"><div class="section-head"><h2>Statistiques</h2></div>
+      <div class="stat-grid"><div class="stat-card"><div class="stat-value">${total}</div><div class="stat-label">Cartes au total</div></div><div class="stat-card"><div class="stat-value">${totalReviews}</div><div class="stat-label">Révisions cumulées</div></div><div class="stat-card"><div class="stat-value">${reviewedToday}</div><div class="stat-label">Révisées aujourd'hui</div></div></div>
+      <div class="form-card"><div class="stats-row"><strong>À réviser maintenant</strong><b style="color:var(--blue)">${due}</b></div><div class="stats-row"><span>Nouvelles cartes</span><strong>${newCards}</strong></div><div class="stats-row"><span>En cours d'apprentissage</span><strong>${learning}</strong></div><div class="stats-row" style="border:0"><span>Bien maîtrisées</span><strong style="color:var(--green)">${mastered}</strong></div><div class="progress-track"><div class="progress-fill" style="width:${total ? Math.round(mastered / total * 100) : 0}%"></div></div></div>
+    </section>
+    <section class="section settings-section"><div class="section-head"><h2>Stockage sur cet iPhone</h2><span class="storage-status ${dbCheck ? 'ok' : 'bad'}">${dbCheck ? 'Vérifié' : 'À vérifier'}</span></div>
+      <div class="form-card"><div class="stats-row"><span>Base de données locale</span><strong>${dbCheck ? 'IndexedDB actif' : 'Indisponible'}</strong></div><div class="stats-row"><span>Cartes enregistrées</span><strong>${total}</strong></div><div class="stats-row"><span>Fichiers médias</span><strong>${media.length} · ${formatBytes(mediaBytes)}</strong></div><div class="stats-row"><span>Stockage navigateur utilisé</span><strong>${browserUsage}</strong></div><div class="stats-row" style="border:0"><span>Protection contre l'éviction</span><strong>${esc(persistedText)}</strong></div>
+      <p class="inline-note">Chaque carte est enregistrée dans IndexedDB, le stockage local de Safari pour cette application. Le test ci-dessus écrit une donnée temporaire puis la relit depuis la base locale. Aucune carte ni aucun média n'est envoyé à un serveur. iOS garde toutefois le contrôle du stockage du navigateur : une suppression des données Safari ou du site peut effacer les cartes. Une sauvegarde reste indispensable.</p>
+      <div class="form-actions"><button class="secondary-button" data-action="verify-storage">Vérifier le stockage</button></div></div>
+    </section>
+    <section class="section settings-section"><div class="section-head"><h2>Sauvegardes</h2></div><div class="form-card"><p class="inline-note">La sauvegarde inclut les cartes, leur progression et les fichiers audio, images et vidéos. Conserve le fichier exporté dans l'app Fichiers ou sur un autre support.</p><div class="form-actions" style="margin-top:15px"><button class="primary-button" data-action="export-backup">Exporter ma sauvegarde</button><button class="secondary-button" data-action="import-backup">Importer une sauvegarde</button></div></div></section>
+    <section class="section settings-section"><div class="section-head"><h2>À propos</h2></div><div class="form-card"><div class="stats-row"><span>Version</span><strong>FLASH 2.0</strong></div><div class="stats-row"><span>Algorithme</span><strong>SM-2 simplifié</strong></div><div class="stats-row"><span>Mode hors ligne</span><strong style="color:var(--green)">Disponible après installation</strong></div><div class="stats-row" style="border:0"><span>Serveur de données</span><strong>Aucun</strong></div></div></section>
     <section class="section"><button class="danger-button" data-action="erase-all">Supprimer toutes mes données</button></section>`;
 }
 
@@ -590,8 +682,8 @@ function base64ToBlob(base64, type) {
 async function importBackupFile(file) {
   const text = await file.text();
   const backup = JSON.parse(text);
-  if (backup.format !== 'FLASH_BACKUP' || backup.version !== 1 || !Array.isArray(backup.decks) || !Array.isArray(backup.cards)) throw new Error('Ce fichier ne semble pas être une sauvegarde FLASH v1.');
-  if (!confirm(`Importer ${backup.cards.length} cartes et ${backup.decks.length} piles ? Les éléments portant le même identifiant seront remplacés.`)) return;
+  if (backup.format !== 'FLASH_BACKUP' || backup.version !== 1 || !Array.isArray(backup.decks) || !Array.isArray(backup.cards)) throw new Error('Ce fichier ne semble pas être une sauvegarde FLASH valide.');
+  if (!confirm(`Importer ${backup.cards.length} cartes et ${backup.decks.length} chapitres ? Les éléments portant le même identifiant seront remplacés.`)) return;
   for (const deck of backup.decks) await dbPut('decks', deck);
   for (const source of backup.cards) {
     const card = { ...source };
@@ -624,24 +716,25 @@ async function deleteDeck(deckId) {
   const deck = getDeck(deckId);
   if (!deck) return;
   const cards = allCards.filter((card) => card.deckId === deckId);
-  if (!confirm(`Supprimer la pile « ${deck.name} » et ses ${cards.length} carte(s) ? Cette action est définitive.`)) return;
+  if (!confirm(`Supprimer le chapitre « ${deck.subject} · ${deck.chapter} » et ses ${cards.length} carte(s) ? Cette action est définitive.`)) return;
   for (const card of cards) await dbDelete('cards', card.id);
   await dbDelete('decks', deckId);
   await refreshData();
   selectedDeckId = null; renderLibrary();
-  showToast('Pile supprimée.');
+  showToast('Chapitre supprimé.');
 }
 
 async function reviewSpecificDeck(deckId) {
   const deckCards = allCards.filter((card) => card.deckId === deckId && (card.dueAt || 0) <= Date.now()).sort((a, b) => a.dueAt - b.dueAt);
-  if (!deckCards.length) return showToast('Aucune carte de cette pile n’est due maintenant.');
+  if (!deckCards.length) return showToast('Aucune carte de ce chapitre n’est due maintenant.');
   window.__flashReviewFilter = new Set(deckCards.map((card) => card.id));
+  reviewSession = { reviewed: 0, total: deckCards.length };
   view = 'review'; reviewRevealed = false; renderReview();
   document.querySelectorAll('.nav-item').forEach((button) => button.classList.toggle('active', button.dataset.view === 'review'));
 }
 
 async function eraseAll() {
-  if (!confirm('Effacer toutes les cartes, toutes les piles et tous les médias enregistrés sur cet iPhone ?')) return;
+  if (!confirm('Effacer toutes les cartes, tous les chapitres et tous les médias enregistrés sur cet iPhone ?')) return;
   if (!confirm('Dernière confirmation : cette suppression ne peut pas être annulée. As-tu une sauvegarde ?')) return;
   const database = await openDB();
   await new Promise((resolve, reject) => {
@@ -681,12 +774,14 @@ main.addEventListener('click', async (event) => {
     else if (action === 'copy-format') await copyPrompt();
     else if (action === 'open-deck') { selectedDeckId = button.dataset.id; renderDeckDetail(selectedDeckId); }
     else if (action === 'back-library') { selectedDeckId = null; renderLibrary(); }
-    else if (action === 'add-to-deck') { selectedDeckId = button.dataset.id; editingCardId = null; createMode = 'manual'; view = 'create'; render(); }
+    else if (action === 'add-to-deck') { selectedDeckId = button.dataset.id; editingCardId = null; createMode = 'manual'; const deck = getDeck(selectedDeckId); createBatch = { count: 0, subject: deck?.subject || '', chapter: deck?.chapter || '', deckId: selectedDeckId }; view = 'create'; render(); }
     else if (action === 'delete-deck') await deleteDeck(button.dataset.id);
     else if (action === 'edit-card') startEditCard(button.dataset.id);
     else if (action === 'delete-card') await deleteCard(button.dataset.id);
     else if (action === 'review-deck') await reviewSpecificDeck(button.dataset.id);
-    else if (action === 'clear-review-filter') { window.__flashReviewFilter = null; reviewRevealed = false; renderReview(); }
+    else if (action === 'clear-review-filter') { window.__flashReviewFilter = null; reviewRevealed = false; const due = getDueCards(); reviewSession = { reviewed: 0, total: due.length }; renderReview(); }
+    else if (action === 'finish-create') { const deckId = createBatch.deckId; editingCardId = null; createBatch = { count: 0, subject: '', chapter: '', deckId: null }; view = 'library'; selectedDeckId = deckId || null; if (selectedDeckId) renderDeckDetail(selectedDeckId); else renderLibrary(); }
+    else if (action === 'verify-storage') { const ok = await verifyLocalDatabase(); showToast(ok ? 'Stockage local vérifié : lecture et écriture fonctionnent.' : 'Le stockage local ne répond pas correctement.'); if (view === 'settings') renderSettings(); }
     else if (action === 'export-backup') await exportBackup();
     else if (action === 'import-backup') document.getElementById('backup-import-input').click();
     else if (action === 'erase-all') await eraseAll();
@@ -698,7 +793,7 @@ document.querySelectorAll('[data-view]').forEach((button) => {
   button.addEventListener('click', () => setView(button.dataset.view));
 });
 
-document.getElementById('backup-shortcut').addEventListener('click', exportBackup);
+document.getElementById('settings-shortcut').addEventListener('click', () => setView('settings'));
 document.getElementById('backup-import-input').addEventListener('change', async (event) => {
   const file = event.target.files?.[0];
   if (!file) return;
@@ -722,7 +817,9 @@ async function init() {
     if ('serviceWorker' in navigator && location.protocol === 'https:') {
       navigator.serviceWorker.register('./sw.js').catch((error) => console.warn('Service worker non enregistré :', error));
     }
-    if (navigator.storage?.persist) navigator.storage.persist().catch(() => false);
+    if (navigator.storage?.persist) {
+      try { storagePersisted = await navigator.storage.persist(); } catch { storagePersisted = false; }
+    }
   } catch (error) {
     main.innerHTML = `<div class="empty-state"><h3>Impossible de démarrer FLASH.</h3><p>${esc(error.message || 'La base de données locale n’est pas accessible.')}</p><p>Essaie de fermer puis rouvrir l’application.</p></div>`;
   }

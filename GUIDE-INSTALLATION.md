@@ -1,73 +1,84 @@
-# Installer FLASH gratuitement sur ton iPhone 13 Pro
+# Installer ou mettre à jour FLASH sur ton iPhone 13 Pro
 
-Tu peux utiliser Windows 11 pour envoyer les fichiers sur un hébergement statique gratuit, puis Safari sur l'iPhone pour installer FLASH comme une application. Il n'y a rien à acheter et aucun abonnement à souscrire.
+L'application est une PWA : tu la publies gratuitement sur GitHub Pages depuis Windows 11, puis tu l'ajoutes à l'écran d'accueil depuis Safari. Aucun abonnement ni hébergement payant n'est nécessaire.
 
-## Partie A — Préparer les fichiers sur Windows 11
+## A. Préparer les fichiers sur Windows 11
 
-1. Télécharge l'archive `FLASH-iPhone-PWA.zip`.
-2. Dans l'Explorateur de fichiers, fais un clic droit sur l'archive puis **Extraire tout…**.
+1. Télécharge `FLASH-iPhone-PWA-v2.zip`.
+2. Dans l'Explorateur Windows, fais un clic droit sur le ZIP puis **Extraire tout…**.
 3. Ouvre le dossier extrait. Tu dois voir `index.html`, `app.js`, `styles.css`, `sw.js`, `manifest.webmanifest` et le dossier `icons`.
-4. Ne modifie pas les noms de ces fichiers et conserve le dossier `icons`.
+4. Garde tous les fichiers ensemble et ne renomme rien.
 
-## Partie B — Publier gratuitement avec GitHub Pages
+**Tu utilises déjà FLASH 1.0 ?** Cette version conserve le nom de la base locale `flash-local-v1` pour retrouver tes cartes. Il faut impérativement utiliser le même dépôt GitHub Pages et la même adresse web. Ne désinstalle pas l'ancienne application et n'efface surtout pas les données du site dans Safari.
 
-GitHub Pages héberge gratuitement les fichiers statiques de ce projet. Le dépôt utilisé pour le site doit être public avec un compte GitHub gratuit. Le code sera donc visible publiquement, mais tes cartes et médias ne seront jamais ajoutés à ce dépôt par FLASH.
+## B. Publier gratuitement avec GitHub Pages
 
-1. Depuis Windows, ouvre `https://github.com/` et crée un compte gratuit ou connecte-toi.
+Le site GitHub Pages sert uniquement les fichiers du programme. Le dépôt doit être public avec un compte GitHub gratuit ; le code est donc visible publiquement. Ne place jamais de cours, de sauvegardes ou de médias personnels dans ce dépôt.
+
+### Première installation
+
+1. Sur Windows, ouvre [github.com](https://github.com/) et connecte-toi ou crée un compte gratuit.
 2. Clique sur **New repository**.
-3. Dans **Repository name**, saisis `flash-revisions` (ou un autre nom simple, mais garde-le ensuite).
-4. Sélectionne **Public**. Ne coche pas l'ajout automatique d'un README : le projet en contient déjà un.
-5. Clique sur **Create repository**.
-6. Dans le dépôt vide, clique sur **Add file → Upload files**.
-7. Depuis le dossier extrait sur Windows, sélectionne tous les fichiers et dossiers du projet : `index.html`, `app.js`, `styles.css`, `sw.js`, `manifest.webmanifest`, `icons`, `README.md`, `FORMAT-FLASH.md` et `GUIDE-INSTALLATION.md`. Fais-les glisser dans la zone d'envoi GitHub. Il faut envoyer le contenu du dossier, pas le fichier ZIP lui-même.
-8. En bas de la page, clique sur **Commit changes**.
-9. Dans le dépôt, ouvre **Settings → Pages**.
-10. Sous **Build and deployment**, sélectionne **Deploy from a branch**.
-11. Choisis la branche **main**, puis le dossier **/(root)**, et clique sur **Save**.
-12. Attends que GitHub publie le site. L'adresse sera de la forme : `https://TON-PSEUDO.github.io/flash-revisions/`.
-13. Ouvre cette adresse sur ton PC pour vérifier qu'elle affiche bien la page FLASH.
+3. Saisis `flash-revisions` comme nom de dépôt.
+4. Sélectionne **Public**, puis clique sur **Create repository**.
+5. Dans le dépôt, clique sur **Add file → Upload files**.
+6. Ouvre le dossier extrait et glisse **son contenu** dans GitHub : `index.html`, `app.js`, `styles.css`, `sw.js`, `manifest.webmanifest`, `icons/`, les fichiers `.md`.
+7. Clique sur **Commit changes**.
+8. Ouvre **Settings → Pages**.
+9. Sous **Build and deployment**, sélectionne **Deploy from a branch**.
+10. Choisis la branche `main` et le dossier `/(root)`, puis clique sur **Save**.
+11. L'adresse sera de la forme `https://TON-PSEUDO.github.io/flash-revisions/`.
+12. Ouvre cette adresse sur ton PC pour vérifier qu'elle affiche FLASH.
 
-Si ton nom d'utilisateur est `exemple` et que ton dépôt s'appelle `flash-revisions`, ton adresse sera `https://exemple.github.io/flash-revisions/`. Remplace `exemple` par ton propre pseudo.
+### Mise à jour d'une installation FLASH 1.0
 
-## Partie C — Installer sur l'iPhone 13 Pro
+1. Ouvre **le dépôt GitHub déjà utilisé** pour FLASH.
+2. Remplace les anciens fichiers du dépôt par tous les fichiers de cette archive. Les fichiers de l'application doivent rester à la racine du dépôt, avec `icons/` à côté de `index.html`.
+3. Clique sur **Commit changes**.
+4. Ne crée pas un nouveau dépôt et ne change pas l'adresse GitHub Pages.
+5. Passe à la partie C pour charger la nouvelle version sur l'iPhone.
+
+## C. Installer ou actualiser sur l'iPhone 13 Pro
 
 1. Connecte l'iPhone à Internet.
-2. Ouvre **Safari** (pas un navigateur intégré à une autre application).
-3. Saisis l'adresse GitHub Pages complète de ton site, par exemple `https://TON-PSEUDO.github.io/flash-revisions/`.
-4. Attends que l'écran d'accueil de FLASH soit entièrement chargé. Laisse la page ouverte quelques instants afin que le cache hors ligne puisse être préparé.
-5. Dans Safari, ouvre le menu de la page puis **Partager**. Selon la disposition de Safari, le bouton Partager peut être directement visible ou se trouver dans le menu `…`.
-6. Fais défiler les actions puis touche **Sur l'écran d'accueil** / **Ajouter à l'écran d'accueil**.
-7. Active **Ouvrir comme app web** si l'option est proposée.
-8. Touche **Ajouter**.
-9. Une icône FLASH apparaît sur l'écran d'accueil. Ouvre-la : l'application doit se lancer dans sa propre fenêtre.
+2. **Pour une mise à jour :** ne supprime pas l'ancienne icône et n'efface pas les données du site dans Safari. Ouvre FLASH déjà installé, laisse la page charger, ferme complètement FLASH depuis le sélecteur d'apps, puis relance-le. Le cache du programme a changé de version (`flash-pwa-v2.0.0`) et sera remplacé ; la base de cartes garde le nom `flash-local-v1`.
+3. **Pour une première installation uniquement :** ouvre Safari, saisis l'adresse GitHub Pages complète et attends que FLASH soit chargé.
+4. Dans Safari, touche **Partager**, puis **Sur l'écran d'accueil** / **Ajouter à l'écran d'accueil**.
+5. Active **Ouvrir comme app web** si l'option apparaît, puis touche **Ajouter**.
+6. Une icône FLASH apparaît sur l'écran d'accueil. Ouvre-la.
+7. Après une mise à jour, ouvre **Paramètres → Stockage sur cet iPhone**. Vérifie que le nombre de cartes correspond à tes données précédentes, puis exporte une nouvelle sauvegarde.
 
-## Partie D — Vérifier le mode hors ligne
+## D. Vérifier le mode hors ligne
 
-1. Ouvre FLASH une première fois depuis l'icône de l'écran d'accueil alors que l'iPhone est connecté à Internet.
-2. Ferme FLASH, active le mode Avion, puis relance l'application depuis son icône.
-3. Vérifie que l'interface s'ouvre. Tu peux aussi créer une carte de test, fermer et rouvrir l'application pour vérifier que la carte est toujours présente.
+1. Ouvre FLASH une première fois avec une connexion Internet.
+2. Ferme l'application, active le mode Avion, puis relance FLASH depuis son icône.
+3. Vérifie que l'interface s'ouvre. Tu peux aussi créer une carte de test, fermer et rouvrir FLASH pour vérifier sa conservation.
 4. Désactive ensuite le mode Avion.
 
-Si le premier test hors ligne échoue, reconnecte l'iPhone, ouvre FLASH depuis Safari, recharge la page, attends la fin du chargement, puis refais le test.
+Si le premier test échoue, reconnecte l'iPhone, ouvre FLASH, recharge la page et refais le test.
 
-## Partie E — Utilisation et sauvegarde
+## E. Créer et réviser
 
-- **Créer** : crée une matière, un chapitre et une pile, puis rédige une question et sa réponse.
-- **Import texte / IA** : copie le prompt intégré, demande à une IA de transformer ton cours en FLASH v1, puis colle le résultat.
-- **Bibliothèque** : ouvre une pile, modifie une carte ou ajoute une pièce jointe.
-- **Réviser** : toutes les cartes dues de tous les dossiers sont réunies dans la pile globale.
-- **Stats** : exporte une sauvegarde JSON régulièrement. Sur iPhone, conserve le fichier dans l'app **Fichiers** (par exemple « Sur mon iPhone » ou iCloud Drive).
+- **Créer** : saisis une matière et un chapitre, puis crée plusieurs cartes à la suite. Après chaque enregistrement, le formulaire se vide automatiquement en gardant la matière et le chapitre ; touche **Terminer** quand tu as fini.
+- **Import texte / IA** : copie le prompt intégré, demande à une IA de transformer ton cours en FLASH v2, puis colle le résultat.
+- **Bibliothèque** : les cartes sont regroupées automatiquement par matière et chapitre. Ouvre un chapitre pour modifier une carte ou lui ajouter des médias.
+- **Réviser** : toutes les cartes dues, quel que soit leur chapitre, sont réunies dans la pile du jour.
+- **Paramètres** : consulte les statistiques, vérifie le stockage local et exporte régulièrement une sauvegarde JSON.
 
-Pour restaurer, ouvre **Stats → Importer une sauvegarde** et choisis le fichier JSON précédemment exporté.
+Pour restaurer, ouvre **Paramètres → Importer une sauvegarde** et choisis le fichier JSON sauvegardé.
 
-## Partie F — Mettre à jour l'application
+## F. Vérifier les données locales
 
-Quand tu reçois une nouvelle version du projet, envoie les nouveaux fichiers dans le même dépôt GitHub en remplaçant les anciens. Garde le même nom de dépôt et la même adresse web : le stockage local de FLASH est lié à cette adresse. Ferme puis rouvre l'application avec Internet pour récupérer les nouveaux fichiers.
+Dans **Paramètres → Stockage sur cet iPhone**, FLASH affiche le nombre de cartes, le nombre et le poids des médias, une estimation de l'usage navigateur et l'état de la base IndexedDB. Le bouton **Vérifier le stockage** écrit une valeur temporaire dans la base locale, la relit, puis l'efface.
 
-## À savoir
+À chaque création manuelle, FLASH relit également la carte qui vient d'être écrite. Le message de réussite n'apparaît que si cette carte est retrouvée dans IndexedDB.
 
-- FLASH est une application web installable (PWA), pas une application native publiée sur l'App Store.
-- Aucun serveur de cartes n'existe : les données restent sur cet iPhone et ne se synchronisent pas automatiquement.
-- Si tu effaces les données de Safari, supprimes le stockage du site ou changes l'adresse du dépôt, tu peux perdre l'accès à la base locale. Fais des sauvegardes régulières.
-- Les vidéos peuvent prendre beaucoup de place. Le navigateur et iOS imposent leurs propres limites de stockage, qui peuvent varier selon l'espace disponible.
-- Le projet limite chaque fichier importé à 60 Mo pour éviter les fichiers trop lourds.
+Les cartes et les médias sont stockés localement dans le stockage du navigateur sur l'iPhone. Le code de FLASH ne transmet rien à un serveur. iOS garde toutefois le contrôle du stockage du navigateur : effacer les données du site/Safari, changer l'adresse d'origine ou réinitialiser l'appareil peut effacer la base locale. La protection de stockage persistant dépend des fonctions prises en charge par le navigateur et n'est pas garantie sur toutes les versions d'iOS. **Fais régulièrement une sauvegarde JSON et conserve-la dans l'app Fichiers ou sur un autre support.**
+
+## G. À savoir
+
+- FLASH est une application web installable, pas une application native publiée sur l'App Store.
+- Les données ne sont pas synchronisées automatiquement entre appareils.
+- Les vidéos peuvent rendre les sauvegardes volumineuses.
+- Chaque fichier importé est limité à 60 Mo.
+- Pour une future mise à jour, conserve le même dépôt GitHub Pages, la même adresse web et la base locale. N'efface pas les données du site.
