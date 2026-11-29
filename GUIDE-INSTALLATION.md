@@ -1,38 +1,49 @@
-# Installation et mise à jour FLASH 5.0
+# FLASH 6.0 — installation et mise à jour
+
+## État de cette livraison
+
+Cette archive est une **étape de consolidation V6**, pas encore une version à considérer comme équivalente à Anki. Elle conserve l'algorithme FSRS-6 simplifié de V5 tout en ajoutant le journal de révision et les améliorations d'interface. Pour une utilisation de production avec une reproduction complète du planificateur Anki, attendre l'intégration et la validation du moteur `fsrs` 6.6.2.
 
 ## Publication sur GitHub Pages
+
 1. Extraire l'archive ZIP sur Windows 11.
 2. Ouvrir le dépôt GitHub qui héberge FLASH.
-3. Remplacer les anciens fichiers du dépôt par **tout le contenu** de ce dossier. Le fichier `index.html` et le dossier `icons` doivent rester à la racine du dépôt.
+3. Remplacer les fichiers du dépôt par **tout le contenu** de cette archive. `index.html`, `app.js`, `styles.css`, `sw.js`, `manifest.webmanifest` et `icons/` doivent être à la racine.
 4. Commit les changements sur `main`.
 5. Dans Settings → Pages, conserver `Deploy from a branch`, `main`, `/(root)`.
-6. Après le déploiement, ouvrir l'URL HTTPS `https://PSEUDO.github.io/NOM-DU-DEPOT/`.
+6. Après le déploiement, ouvrir l'URL HTTPS du dépôt.
 
 ## Mise à jour sur l'iPhone
+
 1. Garde la même URL GitHub Pages.
-2. Ouvre FLASH dans Safari avec une connexion Internet, laisse la page charger, puis ferme-la.
-3. Relance l'icône FLASH sur l'écran d'accueil. Le cache hors ligne se met à jour avec la nouvelle version.
+2. Ouvre l'application dans Safari avec une connexion Internet, laisse la nouvelle version charger, puis ferme-la.
+3. Relance l'icône FLASH sur l'écran d'accueil.
+4. Vérifie dans Paramètres que la version affichée est FLASH 6.0.
 
-FLASH 5 utilise une nouvelle base locale `flash-local-v5`. Les anciennes cartes ne sont pas migrées automatiquement. Les anciennes données restent dans l'ancien stockage Safari tant que tu ne les effaces pas manuellement ; FLASH 5 ne les lit pas.
+La base IndexedDB conserve le nom `flash-local-v5` et passe du schéma 1 au schéma 2 pour ajouter le journal `reviewLogs`. Les cartes et médias V5 existants sont conservés ; l'historique détaillé ne commence qu'à partir des révisions effectuées avec cette version. Fais une sauvegarde avant toute mise à jour importante.
 
-## Première installation sur iPhone 13 Pro
-1. Ouvre l'URL dans Safari.
-2. Attends le chargement complet.
-3. Partager → Sur l'écran d'accueil → Ajouter.
-4. Lance FLASH depuis l'icône. La première ouverture nécessite Internet ; le service worker met en cache les fichiers pour le mode hors ligne.
+## Nouveautés visibles
 
-## Révisions, symboles et DS
-- Depuis la page d'accueil, touche directement la grande « Pile du moment » ou son bouton pour commencer la révision sans repasser par la page de configuration.
-- La révision espacée n'a ni quota quotidien ni limite de cartes par session : elle charge toutes les cartes dues et celles préparées pour les DS. Tu peux continuer jusqu'à ce que la file soit vide.
-- « Encore » programme la carte pour 10 minutes plus tard, mais elle ne revient pas en boucle dans la mini-session en cours. Tu peux relancer la pile plus tard dans la journée ; les cartes réussies ne sont pas répétées sans raison.
-- Dans Réviser, ajoute plusieurs DS. Pour chaque DS, coche une matière pour inclure tous ses chapitres, ou coche uniquement les chapitres voulus. Tu peux combiner plusieurs matières. Ne rien cocher inclut toutes les matières. Le bouton « Réviser tout » permet de lancer toutes les cartes du programme du DS, sans attendre la répartition quotidienne. Supprime un DS avec la croix dans son suivi.
-- Pour créer manuellement des cartes, ouvre « Afficher / masquer » sous Question ou Réponse pour accéder au clavier de symboles (grecques, ensembles, indices, exposants, opérateurs, unités). Pour les formules plus complexes, utilise LaTeX entre `\( ... \)` ; FLASH le rend localement en MathML.
-- Pour les révisions blanches, la même sélection multi-matières / multi-chapitres est disponible. Les chapitres sont repliés sous chaque matière : ouvre « Choisir parmi… » pour affiner la sélection.
-- Le suivi affiche les DS à venir. Une croix supprime un DS ; en cas d'erreur, supprime-le puis recrée-le avec la bonne date et la bonne portée.
+- Suppression d'une matière complète depuis Bibliothèque : la croix supprime tous ses chapitres, cartes, médias et événements de journal après confirmation.
+- Suppression de chapitre et de carte toujours disponible.
+- Clavier de symboles étendu avec notations structurées LaTeX : place le curseur dans les accolades après insertion d'un indice, d'un exposant, d'une racine ou d'une barre.
+- Prompt IA aligné sur la syntaxe du clavier : demander à l'IA de générer les mêmes notations LaTeX.
+- Journal de révision local inclus dans les nouvelles sauvegardes JSON.
+- Réglage CSS des champs à 16 px minimum sur mobile pour éviter le zoom automatique de Safari iOS.
+- Alignement vertical des informations et boutons dans les lignes de DS.
 
-## Stockage et sauvegardes
-Les cartes, médias et paramètres restent dans IndexedDB local au navigateur de l'iPhone. Aucun serveur ne reçoit les cours. Fais régulièrement Paramètres → Exporter une sauvegarde JSON. Ne supprime pas les données du site Safari si tu souhaites conserver tes cartes.
+## Pourquoi Safari zoome-t-il quand on touche une zone de texte ?
 
+Sur iPhone, Safari agrandit automatiquement la page lorsqu'un champ de saisie a une taille de texte calculée inférieure à 16 px. FLASH applique maintenant `font-size: 16px` aux champs concernés sur petit écran, ce qui doit empêcher ce zoom sans désactiver le zoom général de la page. Il ne faut pas bloquer le zoom global avec `maximum-scale=1` : cela nuirait à l'accessibilité. Si le phénomène persiste après mise à jour du cache, vérifier les réglages d'accessibilité/zoom de l'iPhone et tester dans Safari, pas uniquement depuis un aperçu intégré.
 
-### Mise à jour FLASH 5
-Remplace tous les fichiers à la racine du dépôt GitHub Pages par ceux du ZIP FLASH 5.0. Le nom de cache du service worker a changé et la base locale est `flash-local-v5` : l'application démarre sur une base vide, les anciennes cartes FLASH 4 ne sont pas reprises automatiquement.
+## Révisions, DS et sauvegardes
+
+- Aucune limite quotidienne ni limite de session n'est ajoutée.
+- Les DS restent un mécanisme de préparation distinct de l'état mémoriel FSRS.
+- La révision blanche ne modifie pas les échéances FSRS.
+- Les cartes, médias, journal et plans de DS sont enregistrés localement dans IndexedDB. Aucune API distante ne reçoit les cours.
+- Exporte régulièrement une sauvegarde JSON et conserve-la dans Fichiers ou sur un autre support.
+
+## Limite algorithmique à ce stade
+
+Le journal est maintenant conservé, mais le planificateur n'est pas encore un clone complet du scheduler Anki. Il manque encore l'intégration vérifiée de la bibliothèque de référence `fsrs` 6.6.2, l'état complet New/Learning/Review/Relearning, les étapes d'apprentissage et de réapprentissage configurables, le fuzz identique à Anki et l'optimiseur personnalisé. Ne pas interpréter le journal ajouté comme la preuve que ces fonctions sont déjà opérationnelles.

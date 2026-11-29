@@ -2,7 +2,7 @@
 'use strict';
 
 const DB_NAME = 'flash-local-v5';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const MAX_FILE_BYTES = 60 * 1024 * 1024;
 const DAY = 24 * 60 * 60 * 1000;
 const PROMPT_IA = `Tu es un professeur expert de Terminale générale, spécialités mathématiques et physique-chimie, et un concepteur exigeant de flashcards pour la mémorisation active.
@@ -21,7 +21,7 @@ MATHÉMATIQUES ET PHYSIQUE :
 - Préserve rigoureusement les notations et les symboles. Utilise LaTeX pour les expressions : \\( ... \\) en ligne et \\[ ... \\] pour une formule isolée.
 - Utilise les lettres grecques (\\alpha, \\beta, \\Delta, \\lambda, \\mu, \\omega, \\theta, etc.), indices (u_n, x_0), exposants (e^x, 10^{-3}), vecteurs (\\vec{F}, \\overrightarrow{AB}), dérivées, fractions (\\frac{a}{b}), racines (\\sqrt{x}), sommes (\\sum), limites (\\lim), intégrales (\\int), probabilités, ensembles et unités SI lorsque cela convient.
 - Écris les suites avec leurs indices et leur mode de définition (explicite ou récurrent), les fonctions avec leurs domaines, et les vecteurs avec une notation cohérente.
-- N'écris pas les formules en texte approximatif si une expression LaTeX est possible. Vérifie les parenthèses, indices, signes, puissances et unités.
+- Écris les formules dans le même langage LaTeX que le clavier de saisie FLASH : indices avec _{...}, exposants avec ^{...}, produits d'unités avec \\cdot, puissances d'unités avec ^{-1}, ^{-2}, etc. Exemples : \\(u_{n+1}\\), \\(\\overline{\\mathbb{Z}}\\), \\(\\mathrm{m}\\cdot\\mathrm{s}^{-2}\\). N'utilise pas de caractères Unicode en exposant/indice quand une notation LaTeX structurée est nécessaire. Le rendu doit être copiable directement dans les champs Question/Réponse FLASH. Vérifie les parenthèses, indices, signes, puissances et unités.
 
 STRUCTURE DES CARTES : question claire, autonome et précise ; réponse exacte et suffisamment complète pour être comprise sans le cours ; ajoute les étapes d'un calcul lorsque c'est un exercice. Évite les questions trop vagues, les réponses d'un seul mot sans contexte et les cartes qui mélangent plusieurs notions indépendantes.
 
@@ -54,6 +54,7 @@ DEMANDE DE L'ÉLÈVE ET COURS :
 let dbPromise;
 let allCards = [];
 let allDecks = [];
+let allReviewLogs = [];
 let view = 'home';
 let reviewRevealed = false;
 let editingCardId = null;
@@ -68,6 +69,10 @@ let reviewSetup = true;
 let reviewMode = 'spaced';
 let activeReviewCardId = null;
 let reviewOrder = [];
+let reviewStartedAt = 0;
+let reviewStartedCardId = null;
+let whiteStartedAt = 0;
+let whiteStartedCardId = null;
 const FSRS_FUZZ_ENABLED = true;
 const FSRS_WEIGHTS = [0.212, 1.2931, 2.3065, 8.2956, 6.4133, 0.8334, 3.0194, 0.001, 1.8722, 0.1666, 0.796, 1.4835, 0.0614, 0.2629, 1.6483, 0.6014, 1.8729, 0.5425, 0.0912, 0.0658, 0.1542];
 const FSRS_DECAY = FSRS_WEIGHTS[20];
@@ -89,6 +94,11 @@ function openDB() {
       if (!database.objectStoreNames.contains('cards')) database.createObjectStore('cards', { keyPath: 'id' });
       if (!database.objectStoreNames.contains('decks')) database.createObjectStore('decks', { keyPath: 'id' });
       if (!database.objectStoreNames.contains('settings')) database.createObjectStore('settings', { keyPath: 'key' });
+      if (!database.objectStoreNames.contains('reviewLogs')) {
+        const logs = database.createObjectStore('reviewLogs', { keyPath: 'id' });
+        logs.createIndex('byCard', 'c', { unique: false });
+        logs.createIndex('byReviewedAt', 't', { unique: false });
+      }
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error || new Error('Impossible d’ouvrir la base locale.'));
@@ -135,8 +145,22 @@ async function dbDelete(storeName, key) {
   });
 }
 
+// Card state and its review event are committed atomically. Compact field names
+// keep the append-only history small while preserving the data needed for replay.
+async function saveReviewAtomically(card, log) {
+  const database = await openDB();
+  return new Promise((resolve, reject) => {
+    const transaction = database.transaction(['cards', 'reviewLogs'], 'readwrite');
+    transaction.objectStore('cards').put(card);
+    transaction.objectStore('reviewLogs').put(log);
+    transaction.oncomplete = () => resolve(true);
+    transaction.onerror = () => reject(transaction.error || new Error('Échec de l’enregistrement de la révision.'));
+    transaction.onabort = () => reject(transaction.error || new Error('Révision annulée : données non enregistrées.'));
+  });
+}
+
 async function refreshData() {
-  let [cards, decks] = await Promise.all([dbGetAll('cards'), dbGetAll('decks')]);
+  let [cards, decks, logs] = await Promise.all([dbGetAll('cards'), dbGetAll('decks'), dbGetAll('reviewLogs')]);
 
   // V1 allowed several named piles for the same subject/chapter. V2 merges
   // those legacy piles into one subject + chapter group without deleting cards.
@@ -167,6 +191,7 @@ async function refreshData() {
 
   allCards = cards;
   allDecks = decks;
+  allReviewLogs = logs;
   allCards.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
   allDecks.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
   updateNavCount();
@@ -325,7 +350,7 @@ function linksHTML(links) {
 }
 
 const TEX_SYMBOLS = {
-  alpha:'α', beta:'β', gamma:'γ', delta:'δ', Delta:'Δ', epsilon:'ε', varepsilon:'ϵ', theta:'θ', Theta:'Θ', lambda:'λ', mu:'μ', nu:'ν', pi:'π', rho:'ρ', sigma:'σ', Sigma:'Σ', tau:'τ', phi:'φ', varphi:'ϕ', omega:'ω', Omega:'Ω',
+  alpha:'α', beta:'β', gamma:'γ', Gamma:'Γ', delta:'δ', Delta:'Δ', epsilon:'ε', varepsilon:'ϵ', zeta:'ζ', eta:'η', theta:'θ', Theta:'Θ', iota:'ι', kappa:'κ', lambda:'λ', Lambda:'Λ', mu:'μ', nu:'ν', xi:'ξ', Xi:'Ξ', pi:'π', Pi:'Π', rho:'ρ', sigma:'σ', Sigma:'Σ', tau:'τ', upsilon:'υ', Upsilon:'Υ', phi:'φ', varphi:'ϕ', Phi:'Φ', chi:'χ', psi:'ψ', Psi:'Ψ', omega:'ω', Omega:'Ω',
   infty:'∞', times:'×', cdot:'·', cdotp:'·', div:'÷', pm:'±', mp:'∓', le:'≤', leq:'≤', ge:'≥', geq:'≥', neq:'≠', approx:'≈', equiv:'≡', propto:'∝', to:'→', rightarrow:'→', Rightarrow:'⇒', leftarrow:'←', Leftarrow:'⇐', leftrightarrow:'↔', Leftrightarrow:'⇔', implies:'⇒', iff:'⇔', in:'∈', notin:'∉', subset:'⊂', subseteq:'⊆', cup:'∪', cap:'∩', emptyset:'∅', forall:'∀', exists:'∃', partial:'∂', nabla:'∇', sum:'∑', prod:'∏', int:'∫', lim:'lim', sin:'sin', cos:'cos', tan:'tan', ln:'ln', log:'log', exp:'exp', max:'max', min:'min', perp:'⊥', parallel:'∥', angle:'∠', degree:'°', circ:'∘', land:'∧', lor:'∨', neg:'¬', dots:'…', cdots:'⋯',
 };
 function mathML(tex) {
@@ -338,7 +363,7 @@ function mathML(tex) {
       i++;let name='';while(i<src.length && /[A-Za-z]/.test(src[i]))name+=src[i++];
       if(!name){const c=src[i++]||'';return `<mo>${escMath(c)}</mo>`;}
       if(name==='frac'){const a=group(),b=group();return `<mfrac>${a}${b}</mfrac>`;}
-      if(name==='sqrt'){return `<msqrt>${group()}</msqrt>`;}
+      if(name==='sqrt'){if(src[i]==='['){i++;let index='';while(i<src.length&&src[i]!==']')index+=src[i++];if(src[i]===']')i++;return `<mroot>${group()}<mn>${escMath(index)}</mn></mroot>`;}return `<msqrt>${group()}</msqrt>`;}
       if(name==='vec'||name==='overrightarrow'||name==='widehat'||name==='hat'||name==='bar'||name==='overline'||name==='dot'||name==='ddot'){const v=group();const accent=({vec:'→',overrightarrow:'→',widehat:'ˆ',hat:'ˆ',bar:'¯',overline:'¯',dot:'˙',ddot:'¨'})[name];return `<mover accent="true">${v}<mo>${accent}</mo></mover>`;}
       if(name==='text'||name==='mathrm'||name==='mathbf'||name==='mathbb'||name==='mathcal'||name==='operatorname'){
         const v=group(); if(name==='text')return v.replace(/<mi>/g,'<mtext>').replace(/<\/mi>/g,'</mtext>');
@@ -474,6 +499,7 @@ function renderReview() {
     return;
   }
   activeReviewCardId=card.id;
+  if (reviewStartedCardId !== card.id) { reviewStartedCardId = card.id; reviewStartedAt = Date.now(); }
   const deck=getDeck(card.deckId);
   const total=reviewSession.total||queue.length;
   const recallEstimate = Number.isFinite(Number(card.fsrsStability)) && Number.isFinite(Number(card.fsrsDifficulty)) && card.lastReviewedAt
@@ -500,6 +526,7 @@ function scopeCards(scopes){
 function shuffleCards(list){const a=[...list];for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a;}
 
 function startSpacedSession(cardsOverride = null) {
+  reviewStartedCardId = null; reviewStartedAt = 0;
   const available = shuffleCards(cardsOverride || getDueCards());
   reviewOrder = available.map(card=>card.id);
   activeReviewCardId = reviewOrder[0] || null;
@@ -522,6 +549,7 @@ function normalizeLegacyExam(oldPlan) {
 
 function renderWhiteReview(){
  const card=allCards.find(c=>c.id===whiteSession.currentId);
+ if(card && whiteStartedCardId !== card.id) { whiteStartedCardId = card.id; whiteStartedAt = Date.now(); }
  if(!card){const missed=[...new Set(whiteSession.failed)];main.innerHTML=`<div class="page-heading"><div><div class="eyebrow">RÉVISION BLANCHE</div><h1>Session terminée.</h1><p class="subtitle">Aucune échéance ni aucun coefficient n'a été modifié.</p></div></div><div class="form-card"><div class="stats-row"><strong>Réponses tentées</strong><span>${whiteSession.attempted}</span></div><div class="stats-row"><strong>Cartes ratées au moins une fois</strong><span>${missed.length}</span></div>${missed.map(id=>{const c=allCards.find(x=>x.id===id);return c?`<p class="inline-note">• ${esc(c.question)}</p>`:''}).join('')}</div><button class="primary-button" data-action="review-setup">Retour</button>`;return;}
  const deck=getDeck(card.deckId);main.innerHTML=`<div class="page-heading"><div><div class="eyebrow">RÉVISION BLANCHE</div><h1>Sans pression.</h1><p class="subtitle">${whiteSession.queue.length} cartes restantes</p></div><button class="ghost-button" data-action="review-setup">Quitter</button></div><div class="card-stack"><article class="flashcard"><div class="card-meta"><span class="card-tag">${esc(deck?deck.subject+' · '+deck.chapter:'')}</span><span>Entraînement</span></div><div class="card-side-label">QUESTION</div>${cardSideHTML(card,'question')}${reviewRevealed?`<hr class="separator"><div class="card-side-label">RÉPONSE</div>${cardSideHTML(card,'answer')}`:''}</article></div>${reviewRevealed?`<div class="rating-grid white-rating"><button class="rating-button again" data-action="white-fail"><strong>Pas réussi</strong><small>Revient en bas</small></button><button class="rating-button good" data-action="white-pass"><strong>Réussi</strong><small>Carte validée</small></button></div>`:`<button class="primary-button reveal-button" data-action="reveal">Afficher la réponse ↓</button>`}`;
 }
@@ -611,6 +639,8 @@ async function rateCurrentCard(rating) {
   const card = allCards.find(item=>item.id===activeReviewCardId);
   if (!card || !reviewOrder.includes(card.id)) return;
   const now=Date.now();
+  const previous = { stability: Number(card.fsrsStability) || 0, difficulty: Number(card.fsrsDifficulty) || 0, dueAt: Number(card.dueAt) || 0, interval: Number(card.interval) || 0, lastReviewedAt: Number(card.lastReviewedAt) || 0 };
+  const elapsedDays = previous.lastReviewedAt ? Math.max(0, (now - previous.lastReviewedAt) / DAY) : 0;
   const next=fsrsNextState(card,rating,now);
   card.fsrsStability=next.stability;
   card.fsrsDifficulty=next.difficulty;
@@ -629,8 +659,26 @@ async function rateCurrentCard(rating) {
     card.repetitions=(card.repetitions||0)+1;
     card.dueAt=now+wholeDays*DAY;
   }
-  await dbPut('cards',card);
+  // Compact append-only revlog schema: c=card, t=time, g=grade, e=elapsed
+  // days, iv/du=interval/due before & after, s/d=stability/difficulty,
+  // r=retrievability before answer, st=state, m=model version.
+  const log = {
+    id: uid(), c: card.id, t: now, k: 's',
+    g: ({again:1,hard:2,good:3,easy:4})[rating],
+    e: Number(elapsedDays.toFixed(5)), ms: Math.max(0, now - (reviewStartedAt || now)),
+    late: previous.dueAt ? Number(Math.max(0, (now - previous.dueAt) / DAY).toFixed(5)) : 0,
+    iv0: previous.interval, du0: previous.dueAt,
+    s0: previous.stability, d0: previous.difficulty,
+    s1: Number(next.stability.toFixed(6)), d1: Number(next.difficulty.toFixed(6)),
+    r: Number(next.retrievability.toFixed(6)),
+    du1: card.dueAt, iv1: card.interval,
+    st0: previous.lastReviewedAt ? 'r' : 'n',
+    st1: rating === 'again' ? 'l' : 'r',
+    m: 'FSRS-6'
+  };
+  await saveReviewAtomically(card, log);
   reviewOrder=reviewOrder.filter(id=>id!==card.id);
+  reviewStartedCardId = null; reviewStartedAt = 0;
   reviewSession.reviewed+=1;
   activeReviewCardId=reviewOrder[0]||null;
   await refreshData();
@@ -645,7 +693,7 @@ function renderLibrary(){
  const decks=allDecks.filter(d=>!q||[d.subject,d.chapter].some(x=>String(x).toLocaleLowerCase('fr').includes(q))||allCards.some(c=>c.deckId===d.id&&(`${c.question} ${c.answer}`).toLocaleLowerCase('fr').includes(q)));
  const subjects=[...new Set(decks.map(d=>d.subject||'Sans matière'))].sort((a,b)=>a.localeCompare(b,'fr'));let html='';
  for(const subject of subjects){const rows=decks.filter(d=>(d.subject||'Sans matière')===subject);const expanded=expandedSubjects.has(subject)||!!q;
- html+=`<button class="subject-folder" data-action="toggle-subject" data-subject="${esc(subject)}"><span class="folder-glyph">▰</span><span><strong>${esc(subject)}</strong><small>${rows.reduce((n,d)=>n+allCards.filter(c=>c.deckId===d.id).length,0)} cartes · ${rows.length} chapitres</small></span><b>${expanded?'−':'+'}</b></button>`;
+ html+=`<div class="subject-row"><button class="subject-folder" data-action="toggle-subject" data-subject="${esc(subject)}"><span class="folder-glyph">▰</span><span><strong>${esc(subject)}</strong><small>${rows.reduce((n,d)=>n+allCards.filter(c=>c.deckId===d.id).length,0)} cartes · ${rows.length} chapitres</small></span><b>${expanded?'−':'+'}</b></button><button class="mini-button subject-delete" data-action="delete-subject" data-subject="${esc(subject)}" aria-label="Supprimer la matière ${esc(subject)}" title="Supprimer toute cette matière">×</button></div>`;
  if(expanded)for(const d of rows){const cards=allCards.filter(c=>c.deckId===d.id);const due=cards.filter(c=>(c.dueAt||0)<=Date.now()).length;html+=`<button class="chapter-folder" data-action="open-deck" data-id="${esc(d.id)}"><span class="chapter-glyph">▤</span><span><strong>${esc(d.chapter)}</strong><small>${cards.length} cartes · ${due} à réviser</small></span><span>›</span></button>`;}
  }
  main.innerHTML=`<div class="page-heading"><div><div class="eyebrow">TON ORGANISATION</div><h1>Bibliothèque.</h1><p class="subtitle">Matières → chapitres → flashcards.</p></div><button class="primary-button" data-view="create">＋ Ajouter</button></div><div class="search-row"><input class="search-input" id="library-search" type="search" placeholder="Rechercher…" value="${esc(libraryQuery)}"></div>${html||`<div class="empty-state"><h3>Ta bibliothèque est vide.</h3><p>Ajoute des cartes manuellement ou importe plusieurs chapitres avec l'IA.</p><button class="primary-button" data-view="create">Créer des cartes</button></div>`}`;
@@ -657,7 +705,7 @@ function renderDeckDetail(deckId) {
   if (!deck) { selectedDeckId = null; renderLibrary(); return; }
   const cards = allCards.filter((card) => card.deckId === deckId);
   main.innerHTML = `<div class="page-heading"><div><div class="eyebrow">${esc(deck.subject)}</div><h1>${esc(deck.chapter)}</h1><p class="subtitle">${cards.length} flashcard(s) dans ce chapitre.</p></div><button class="ghost-button" data-action="back-library">← Retour</button></div>
-    <div class="form-actions" style="margin-bottom:18px"><button class="primary-button" data-action="add-to-deck" data-id="${esc(deckId)}">＋ Ajouter une carte</button><button class="secondary-button" data-action="review-deck" data-id="${esc(deckId)}">Réviser ce chapitre</button></div>
+    <div class="form-actions" style="margin-bottom:18px"><button class="primary-button" data-action="add-to-deck" data-id="${esc(deckId)}">＋ Ajouter une carte</button><button class="secondary-button" data-action="review-deck" data-id="${esc(deckId)}">Réviser ce chapitre</button><button class="danger-button" data-action="delete-deck" data-id="${esc(deckId)}">Supprimer ce chapitre</button></div>
     ${cards.length ? cards.map((card) => `<div class="library-deck"><div class="library-deck-top"><div class="deck-info"><strong>${esc(card.question.slice(0, 105))}${card.question.length > 105 ? '…' : ''}</strong><small>${card.repetitions || 0} réussite(s) · prochaine révision : ${dateLabel(card.dueAt)}</small></div><div class="mini-actions"><button class="mini-button" title="Modifier" data-action="edit-card" data-id="${esc(card.id)}">✎</button><button class="mini-button" title="Supprimer" data-action="delete-card" data-id="${esc(card.id)}">×</button></div></div></div>`).join('') : `<div class="empty-state"><div class="empty-icon">＋</div><h3>Ce chapitre est vide.</h3><p>Ajoute ta première question et sa réponse.</p></div>`}`;
 }
 
@@ -674,13 +722,14 @@ function renderCreate() {
 }
 
 const SYMBOL_GROUPS = [
-  ['Grecques', [['α','α'],['β','β'],['γ','γ'],['Δ','Δ'],['δ','δ'],['ε','ε'],['θ','θ'],['λ','λ'],['μ','μ'],['π','π'],['ρ','ρ'],['σ','σ'],['τ','τ'],['φ','φ'],['ω','ω'],['Ω','Ω'],['Σ','Σ'],['Π','Π'],['∑','∑'],['∫','∫']]],
-  ['Mathématiques', [['∞','∞'],['√','√'],['∛','∛'],['≤','≤'],['≥','≥'],['≠','≠'],['≈','≈'],['∝','∝'],['±','±'],['×','×'],['÷','÷'],['·','·'],['∈','∈'],['∉','∉'],['⊂','⊂'],['∪','∪'],['∩','∩'],['∅','∅'],['ℝ','ℝ'],['ℕ','ℕ'],['ℤ','ℤ'],['ℚ','ℚ'],['ℂ','ℂ'],['∀','∀'],['∃','∃'],['⇒','⇒'],['⇔','⇔']]],
-  ['Indices et exposants', [['x²','²'],['x³','³'],['xⁿ','ⁿ'],['x₀','₀'],['x₁','₁'],['xₙ','ₙ'],['uₙ','uₙ'],['uₙ₊₁','uₙ₊₁'],['10⁻³','10⁻³'],['eˣ','eˣ'],['∑','∑'],['lim','lim']]],
-  ['Physique-chimie', [['→','→'],['⃗','⃗'],['Δt','Δt'],['Δv','Δv'],['λ','λ'],['ν','ν'],['ω','ω'],['φ','φ'],['η','η'],['ρ','ρ'],['c','c'],['m·s⁻¹','m·s⁻¹'],['m·s⁻²','m·s⁻²'],['N','N'],['J','J'],['W','W'],['Pa','Pa'],['mol','mol'],['°C','°C'],['Ω','Ω'],['µ','µ']]]
+  ['Grecques', [['α','\\alpha'],['β','\\beta'],['γ','\\gamma'],['δ','\\delta'],['ε','\\varepsilon'],['ζ','\\zeta'],['η','\\eta'],['θ','\\theta'],['ι','\\iota'],['κ','\\kappa'],['λ','\\lambda'],['μ','\\mu'],['ν','\\nu'],['ξ','\\xi'],['π','\\pi'],['ρ','\\rho'],['σ','\\sigma'],['τ','\\tau'],['υ','\\upsilon'],['φ','\\varphi'],['χ','\\chi'],['ψ','\\psi'],['ω','\\omega'],['Γ','\\Gamma'],['Δ','\\Delta'],['Θ','\\Theta'],['Λ','\\Lambda'],['Ξ','\\Xi'],['Π','\\Pi'],['Σ','\\Sigma'],['Υ','\\Upsilon'],['Φ','\\Phi'],['Ψ','\\Psi'],['Ω','\\Omega']]],
+  ['Opérateurs et relations', [['∞','\\infty'],['±','\\pm'],['∓','\\mp'],['×','\\times'],['·','\\cdot'],['÷','\\div'],['≤','\\leq'],['≥','\\geq'],['≠','\\neq'],['≈','\\approx'],['≡','\\equiv'],['∝','\\propto'],['⊥','\\perp'],['∥','\\parallel'],['→','\\rightarrow'],['⇒','\\Rightarrow'],['↔','\\leftrightarrow'],['⇔','\\Leftrightarrow'],['∈','\\in'],['∉','\\notin'],['⊂','\\subset'],['⊆','\\subseteq'],['∪','\\cup'],['∩','\\cap'],['∅','\\emptyset'],['∀','\\forall'],['∃','\\exists']]],
+  ['Indices et exposants', [['Indice libre _{ }','_{ }',1],['Exposant libre ^{ }','^{ }',1],['Indice n+1','_{n+1}'],['Indice n−1','_{n-1}'],['Indice 0','_{0}'],['Indice n','_{n}'],['Carré','^{2}'],['Cube','^{3}'],['Puissance −1','^{-1}'],['Puissance −2','^{-2}'],['Puissance −3','^{-3}'],['Puissance n','^{n}'],['Puissance x','^{x}'],['10 puissance −3','10^{-3}'],['e puissance x','e^{x}'],['Racine carrée','\\sqrt{}',1],['Racine cubique','\\sqrt[3]{}',1]]],
+  ['Ensembles et maths expertes', [['N','\\mathbb{N}'],['Z','\\mathbb{Z}'],['Z barre','\\overline{\\mathbb{Z}}'],['Z barre simple','\\bar{Z}'],['Q','\\mathbb{Q}'],['R','\\mathbb{R}'],['C','\\mathbb{C}'],['Z/nZ','\\mathbb{Z}/n\\mathbb{Z}'],['Barre sur expression','\\overline{}',1],['Conjugué','\\bar{}',1],['Vecteur','\\vec{}',1],['Flèche AB','\\overrightarrow{AB}'],['Norme','\\left\\|x\\right\\|'],['Somme','\\sum_{k=0}^{n}'],['Produit','\\prod_{k=1}^{n}'],['Limite','\\lim_{n\\to\\infty}'],['Dérivée','\\frac{d}{dx}'],['Intégrale','\\int_{a}^{b}']]],
+  ['Physique-chimie et unités SI', [['Δ','\\Delta'],['Δt','\\Delta t'],['Δv','\\Delta v'],['Vecteur F','\\vec{F}'],['mètre','\\mathrm{m}'],['seconde','\\mathrm{s}'],['kg','\\mathrm{kg}'],['ampère','\\mathrm{A}'],['kelvin','\\mathrm{K}'],['m·s⁻¹','\\mathrm{m}\\cdot\\mathrm{s}^{-1}'],['m·s⁻²','\\mathrm{m}\\cdot\\mathrm{s}^{-2}'],['kg·m·s⁻²','\\mathrm{kg}\\cdot\\mathrm{m}\\cdot\\mathrm{s}^{-2}'],['mol·L⁻¹','\\mathrm{mol}\\cdot\\mathrm{L}^{-1}'],['J·s','\\mathrm{J}\\cdot\\mathrm{s}'],['N','\\mathrm{N}'],['J','\\mathrm{J}'],['W','\\mathrm{W}'],['Pa','\\mathrm{Pa}'],['mol','\\mathrm{mol}'],['Hz','\\mathrm{Hz}'],['°C','{}^{\\circ}\\mathrm{C}'],['Ω','\\Omega'],['µs','\\mu\\mathrm{s}'],['mL','\\mathrm{mL}'],['L','\\mathrm{L}'],['eV','\\mathrm{eV}']]]
 ];
 function symbolPicker(target) {
-  return `<div class="symbol-picker"><div class="symbol-picker-head"><span>Insérer un symbole</span><button type="button" class="section-link" data-action="toggle-symbols" data-target="${target}">Afficher / masquer</button></div><div class="symbol-grid" data-symbol-grid="${target}" hidden>${SYMBOL_GROUPS.map(([name,items])=>`<div class="symbol-group"><strong>${name}</strong><div>${items.map(([label,value])=>`<button type="button" class="symbol-key" data-action="insert-symbol" data-target="${target}" data-symbol="${esc(value)}" title="Insérer ${esc(label)}">${esc(label)}</button>`).join('')}</div></div>`).join('')}<p class="inline-note">Pour les formules complexes, écris le LaTeX entre \\( ... \\), par exemple \\(u_{n+1}=u_n+r\\).</p></div></div>`;
+  return `<div class="symbol-picker"><div class="symbol-picker-head"><span>Insérer un symbole</span><button type="button" class="section-link" data-action="toggle-symbols" data-target="${target}">Afficher / masquer</button></div><div class="symbol-grid" data-symbol-grid="${target}" hidden>${SYMBOL_GROUPS.map(([name,items])=>`<div class="symbol-group"><strong>${name}</strong><div>${items.map(([label,value,cursorBack=0])=>`<button type="button" class="symbol-key" data-action="insert-symbol" data-target="${target}" data-symbol="${esc(value)}" data-cursor-back="${cursorBack}" title="Insérer ${esc(label)}">${esc(label)}</button>`).join('')}</div></div>`).join('')}<p class="inline-note">Pour les formules complexes, écris le LaTeX entre \\( ... \\), par exemple \\(u_{n+1}=u_n+r\\).</p></div></div>`;
 }
 
 function renderManualForm(edit, editDeck, selectedDeck) {
@@ -715,8 +764,8 @@ function renderBulkForm(selectedDeck) {
   const example = `#FLASHCARDS:4\n#SUBJECT: Physique-chimie\n#CHAPTER: Les ondes\n##CARD\nQ: Qu'est-ce qu'une onde mécanique ?\nA: La propagation d'une perturbation dans un milieu matériel, sans transport global de matière.\nTAGS: définition; cours\n##CARD\nQ: ...\nA: ...`;
   const prefill = subject || chapter ? `#FLASHCARDS:4\n#SUBJECT: ${subject || 'Matière'}\n#CHAPTER: ${chapter || 'Chapitre'}\n\n` : '';
   return `<form id="bulk-card-form" class="form-card">
-    <div class="field"><label for="bulk-text">Flashcards au format FLASH v5 (compatible FLASH 5)</label><textarea class="large" id="bulk-text" name="bulkText" required placeholder="${esc(example)}">${esc(prefill)}</textarea><small>Colle ici la sortie de ton IA. Les champs Q et A peuvent contenir plusieurs lignes.</small></div>
-    <div class="format-box"><div style="display:flex;align-items:center;justify-content:space-between;gap:9px"><strong style="font-size:11px">Format standard FLASH v5</strong><button class="section-link" type="button" data-action="copy-format">Copier le prompt IA</button></div><pre>#FLASHCARDS:4
+    <div class="field"><label for="bulk-text">Flashcards au format FLASH v6 (compatible FLASH 6)</label><textarea class="large" id="bulk-text" name="bulkText" required placeholder="${esc(example)}">${esc(prefill)}</textarea><small>Colle ici la sortie de ton IA. Les champs Q et A peuvent contenir plusieurs lignes.</small></div>
+    <div class="format-box"><div style="display:flex;align-items:center;justify-content:space-between;gap:9px"><strong style="font-size:11px">Format standard FLASH v6</strong><button class="section-link" type="button" data-action="copy-format">Copier le prompt IA</button></div><pre>#FLASHCARDS:4
 #SUBJECT: Matière
 #CHAPTER: Chapitre
 ##CARD
@@ -729,7 +778,7 @@ A: Autre réponse</pre></div>
     <div class="notice"><span>ⓘ</span><span>La matière et le chapitre suffisent : toutes les cartes correspondantes sont regroupées automatiquement. Les médias se joignent ensuite depuis l'éditeur manuel.</span></div>
     <div class="form-actions"><button class="primary-button" type="submit">Importer les flashcards</button><button class="secondary-button" type="button" data-action="show-manual">Créer manuellement</button></div>
   </form>
-  <section class="section"><div class="section-head"><h2>Comment utiliser l'IA ?</h2></div><div class="form-card"><p class="inline-note">1. Copie le prompt FLASH v5 avec le bouton ci-dessus.</p><p class="inline-note">2. Colle-le dans ChatGPT, puis ajoute ton cours à la fin.</p><p class="inline-note">3. Demande à l'IA de respecter exactement le format.</p><p class="inline-note" style="margin-bottom:0">4. Copie le résultat complet et colle-le ici.</p></div></section>`;
+  <section class="section"><div class="section-head"><h2>Comment utiliser l'IA ?</h2></div><div class="form-card"><p class="inline-note">1. Copie le prompt FLASH v6 avec le bouton ci-dessus.</p><p class="inline-note">2. Colle-le dans ChatGPT, puis ajoute ton cours à la fin.</p><p class="inline-note">3. Demande à l'IA de respecter exactement le format.</p><p class="inline-note" style="margin-bottom:0">4. Copie le résultat complet et colle-le ici.</p></div></section>`;
 }
 
 function parseFlashText(text){
@@ -827,7 +876,7 @@ function bindCreateForm() {
   if (bulkForm) bulkForm.addEventListener('submit', async (event) => {
     event.preventDefault();
     const parsed = parseFlashText(new FormData(bulkForm).get('bulkText'));
-    if (!parsed.cards.length) return showToast('Aucune carte valide trouvée. Vérifie le format FLASH v5.');
+    if (!parsed.cards.length) return showToast('Aucune carte valide trouvée. Vérifie le format FLASH v6.');
     try {
       const decks = new Map();
       for (const item of parsed.cards) {
@@ -894,12 +943,12 @@ async function renderSettings() {
       <div class="form-card"><div class="stats-row"><strong>À réviser maintenant</strong><b style="color:var(--blue)">${due}</b></div><div class="stats-row"><span>Nouvelles cartes</span><strong>${newCards}</strong></div><div class="stats-row"><span>En cours d'apprentissage</span><strong>${learning}</strong></div><div class="stats-row" style="border:0"><span>Bien maîtrisées</span><strong style="color:var(--green)">${mastered}</strong></div><div class="progress-track"><div class="progress-fill" style="width:${total ? Math.round(mastered / total * 100) : 0}%"></div></div></div>
     </section>
     <section class="section settings-section"><div class="section-head"><h2>Stockage sur cet iPhone</h2><span class="storage-status ${dbCheck ? 'ok' : 'bad'}">${dbCheck ? 'Vérifié' : 'À vérifier'}</span></div>
-      <div class="form-card"><div class="stats-row"><span>Base de données locale</span><strong>${dbCheck ? 'IndexedDB actif' : 'Indisponible'}</strong></div><div class="stats-row"><span>Cartes enregistrées</span><strong>${total}</strong></div><div class="stats-row"><span>Fichiers médias</span><strong>${media.length} · ${formatBytes(mediaBytes)}</strong></div><div class="stats-row"><span>Stockage navigateur utilisé</span><strong>${browserUsage}</strong></div><div class="stats-row" style="border:0"><span>Protection contre l'éviction</span><strong>${esc(persistedText)}</strong></div>
+      <div class="form-card"><div class="stats-row"><span>Base de données locale</span><strong>${dbCheck ? 'IndexedDB actif' : 'Indisponible'}</strong></div><div class="stats-row"><span>Cartes enregistrées</span><strong>${total}</strong></div><div class="stats-row"><span>Fichiers médias</span><strong>${media.length} · ${formatBytes(mediaBytes)}</strong></div><div class="stats-row"><span>Journal des révisions</span><strong>${allReviewLogs.length} événements</strong></div><div class="stats-row"><span>Stockage navigateur utilisé</span><strong>${browserUsage}</strong></div><div class="stats-row" style="border:0"><span>Protection contre l'éviction</span><strong>${esc(persistedText)}</strong></div>
       <p class="inline-note">Chaque carte est enregistrée dans IndexedDB, le stockage local de Safari pour cette application. Le test ci-dessus écrit une donnée temporaire puis la relit depuis la base locale. Aucune carte ni aucun média n'est envoyé à un serveur. iOS garde toutefois le contrôle du stockage du navigateur : une suppression des données Safari ou du site peut effacer les cartes. Une sauvegarde reste indispensable.</p>
       <div class="form-actions"><button class="secondary-button" data-action="verify-storage">Vérifier le stockage</button></div></div>
     </section>
     <section class="section settings-section"><div class="section-head"><h2>Sauvegardes</h2></div><div class="form-card"><p class="inline-note">La sauvegarde inclut les cartes, leur progression et les fichiers audio, images et vidéos. Conserve le fichier exporté dans l'app Fichiers ou sur un autre support.</p><div class="form-actions" style="margin-top:15px"><button class="primary-button" data-action="export-backup">Exporter ma sauvegarde</button><button class="secondary-button" data-action="import-backup">Importer une sauvegarde</button></div></div></section>
-    <section class="section settings-section"><div class="section-head"><h2>À propos</h2></div><div class="form-card"><div class="stats-row"><span>Version</span><strong>FLASH 5.0</strong></div><div class="stats-row"><span>Algorithme</span><strong>FSRS-6 · rétention cible 90 %</strong></div><div class="stats-row"><span>Mode hors ligne</span><strong style="color:var(--green)">Disponible après installation</strong></div><div class="stats-row" style="border:0"><span>Serveur de données</span><strong>Aucun</strong></div></div></section>
+    <section class="section settings-section"><div class="section-head"><h2>À propos</h2></div><div class="form-card"><div class="stats-row"><span>Version</span><strong>FLASH 6.0</strong></div><div class="stats-row"><span>Algorithme</span><strong>FSRS-6 provisoire · cible 90 % · journal détaillé</strong></div><div class="stats-row"><span>Mode hors ligne</span><strong style="color:var(--green)">Disponible après installation</strong></div><div class="stats-row" style="border:0"><span>Serveur de données</span><strong>Aucun</strong></div></div></section>
     <section class="section"><button class="danger-button" data-action="erase-all">Supprimer toutes mes données</button></section>`;
 }
 
@@ -914,7 +963,7 @@ async function exportBackup() {
       }
       cards.push(copy);
     }
-    const backup = { format: 'FLASH_BACKUP', version: 1, exportedAt: new Date().toISOString(), decks: allDecks, cards };
+    const backup = { format: 'FLASH_BACKUP', version: 2, exportedAt: new Date().toISOString(), decks: allDecks, cards, reviewLogs: allReviewLogs, examPlans };
     const blob = new Blob([JSON.stringify(backup)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
@@ -949,7 +998,7 @@ function base64ToBlob(base64, type) {
 async function importBackupFile(file) {
   const text = await file.text();
   const backup = JSON.parse(text);
-  if (backup.format !== 'FLASH_BACKUP' || backup.version !== 1 || !Array.isArray(backup.decks) || !Array.isArray(backup.cards)) throw new Error('Ce fichier ne semble pas être une sauvegarde FLASH valide.');
+  if (backup.format !== 'FLASH_BACKUP' || ![1, 2].includes(backup.version) || !Array.isArray(backup.decks) || !Array.isArray(backup.cards)) throw new Error('Ce fichier ne semble pas être une sauvegarde FLASH valide.');
   if (!confirm(`Importer ${backup.cards.length} cartes et ${backup.decks.length} chapitres ? Les éléments portant le même identifiant seront remplacés.`)) return;
   for (const deck of backup.decks) await dbPut('decks', deck);
   for (const source of backup.cards) {
@@ -958,6 +1007,10 @@ async function importBackupFile(file) {
       card[key] = await Promise.all((source[key] || []).map(async (media) => ({ id: media.id || uid(), name: media.name, type: media.type, size: media.size, blob: base64ToBlob(media.base64 || '', media.type) })));
     }
     await dbPut('cards', card);
+  }
+  if (Array.isArray(backup.examPlans)) { examPlans = backup.examPlans; await dbPut('settings', { key: 'examPlans', value: examPlans }); }
+  for (const log of (Array.isArray(backup.reviewLogs) ? backup.reviewLogs : [])) {
+    if (log?.id && (log?.c || log?.cardId)) { const compact = log.c ? log : { id: log.id, c: log.cardId, t: log.reviewedAt, g: log.grade, e: log.elapsedDays, iv0: log.scheduledDaysBefore, du0: log.dueAtBefore, ms: log.responseTimeMs, late: log.daysLate, s0: log.stabilityBefore, d0: log.difficultyBefore, s1: log.stabilityAfter, d1: log.difficultyAfter, r: log.retrievabilityBefore, du1: log.dueAtAfter, iv1: log.scheduledDaysAfter, st0: log.stateBefore, st1: log.stateAfter, m: log.model }; await dbPut('reviewLogs', compact); }
   }
   await refreshData();
   view = 'home'; render();
@@ -974,6 +1027,8 @@ function startEditCard(cardId) {
 async function deleteCard(cardId) {
   if (!confirm('Supprimer définitivement cette flashcard ?')) return;
   await dbDelete('cards', cardId);
+  const logs = allReviewLogs.filter(log => log.c === cardId);
+  for (const log of logs) await dbDelete('reviewLogs', log.id);
   await refreshData();
   if (selectedDeckId) renderDeckDetail(selectedDeckId); else renderLibrary();
   showToast('Flashcard supprimée.');
@@ -984,11 +1039,36 @@ async function deleteDeck(deckId) {
   if (!deck) return;
   const cards = allCards.filter((card) => card.deckId === deckId);
   if (!confirm(`Supprimer le chapitre « ${deck.subject} · ${deck.chapter} » et ses ${cards.length} carte(s) ? Cette action est définitive.`)) return;
-  for (const card of cards) await dbDelete('cards', card.id);
+  for (const card of cards) {
+    await dbDelete('cards', card.id);
+    for (const log of allReviewLogs.filter(item => item.c === card.id)) await dbDelete('reviewLogs', log.id);
+  }
   await dbDelete('decks', deckId);
+  examPlans = examPlans.map(plan => ({ ...plan, scopes: (plan.scopes || []).flatMap(scope => { if (scope.subject !== deck.subject || !scope.chapters?.length) return [scope]; const chapters = scope.chapters.filter(id => id !== deckId); return chapters.length ? [{ ...scope, chapters }] : []; }) }));
+  await dbPut('settings', { key: 'examPlans', value: examPlans });
   await refreshData();
   selectedDeckId = null; renderLibrary();
   showToast('Chapitre supprimé.');
+}
+
+async function deleteSubject(subject) {
+  const decks = allDecks.filter(deck => (deck.subject || 'Sans matière') === subject);
+  if (!decks.length) return;
+  const ids = new Set(decks.map(deck => deck.id));
+  const cards = allCards.filter(card => ids.has(card.deckId));
+  if (!confirm(`Supprimer la matière « ${subject} », ses ${decks.length} chapitre(s), ses ${cards.length} carte(s) et leur historique ? Cette action est définitive.`)) return;
+  for (const card of cards) {
+    await dbDelete('cards', card.id);
+    for (const log of allReviewLogs.filter(item => item.c === card.id)) await dbDelete('reviewLogs', log.id);
+  }
+  for (const deck of decks) await dbDelete('decks', deck.id);
+  examPlans = examPlans.map(plan => ({ ...plan, scopes: (plan.scopes || []).filter(scope => scope.subject !== subject) }));
+  await dbPut('settings', { key: 'examPlans', value: examPlans });
+  await refreshData();
+  selectedDeckId = null;
+  expandedSubjects.delete(subject);
+  renderLibrary();
+  showToast('Matière, chapitres, cartes et historique supprimés.');
 }
 
 async function reviewSpecificDeck(deckId) {
@@ -1005,8 +1085,8 @@ async function eraseAll() {
   if (!confirm('Dernière confirmation : cette suppression ne peut pas être annulée. As-tu une sauvegarde ?')) return;
   const database = await openDB();
   await new Promise((resolve, reject) => {
-    const transaction = database.transaction(['cards', 'decks', 'settings'], 'readwrite');
-    transaction.objectStore('cards').clear(); transaction.objectStore('decks').clear(); transaction.objectStore('settings').clear();
+    const transaction = database.transaction(['cards', 'decks', 'settings', 'reviewLogs'], 'readwrite');
+    transaction.objectStore('cards').clear(); transaction.objectStore('decks').clear(); transaction.objectStore('settings').clear(); transaction.objectStore('reviewLogs').clear();
     transaction.oncomplete = resolve; transaction.onerror = () => reject(transaction.error);
   });
   for (const url of objectUrls.values()) URL.revokeObjectURL(url);
@@ -1043,22 +1123,23 @@ main.addEventListener('click', async (event) => {
   const action = button.dataset.action;
   try {
     if (action === 'start-review') { window.__flashReviewFilter=null; view='review'; document.querySelectorAll('.nav-item').forEach(b=>b.classList.toggle('active',b.dataset.view==='review')); startSpacedSession(); }
-    else if (action === 'review-setup') { reviewMode='spaced';reviewSetup=true;window.__flashReviewFilter=null;reviewRevealed=false;reviewOrder=[];activeReviewCardId=null;view='review';renderReview();document.querySelectorAll('.nav-item').forEach(b=>b.classList.toggle('active',b.dataset.view==='review')); }
+    else if (action === 'review-setup') { reviewStartedCardId=null;reviewStartedAt=0;reviewMode='spaced';reviewSetup=true;window.__flashReviewFilter=null;reviewRevealed=false;reviewOrder=[];activeReviewCardId=null;view='review';renderReview();document.querySelectorAll('.nav-item').forEach(b=>b.classList.toggle('active',b.dataset.view==='review')); }
     else if(action==='toggle-subject'){const sub=button.dataset.subject;expandedSubjects.has(sub)?expandedSubjects.delete(sub):expandedSubjects.add(sub);renderLibrary();}
+    else if(action==='delete-subject'){await deleteSubject(button.dataset.subject);}
     else if(action==='save-exam'){const date=document.getElementById('exam-date')?.value||'';if(!date)return showToast('Choisis une date pour ce DS.');if(date<localDateInputValue())return showToast('La date du DS doit être aujourd’hui ou dans le futur.');const scopes=collectScopes('exam');const plan={id:uid(),date,title:'Devoir surveillé',scopes};examPlans.push(plan);await dbPut('settings',{key:'examPlans',value:examPlans});showToast('DS ajouté au suivi.');renderReview();}
     else if(action==='delete-exam'){examPlans=examPlans.filter(plan=>plan.id!==button.dataset.id);await dbPut('settings',{key:'examPlans',value:examPlans});showToast('DS supprimé.');renderReview();}
     else if(action==='review-exam'){const plan=examPlans.find(item=>item.id===button.dataset.id);if(!plan)return;const cards=scopeCards(plan.scopes||[]);if(!cards.length)return showToast('Aucune carte dans le programme de ce DS.');window.__flashReviewFilter=null;view='review';document.querySelectorAll('.nav-item').forEach(b=>b.classList.toggle('active',b.dataset.view==='review'));startSpacedSession(cards);}
     else if(action==='start-spaced'||action==='continue-spaced'){startSpacedSession();}
-    else if(action==='start-white'){const scope=collectScopes('white');const queue=shuffleCards(scopeCards(scope));if(!queue.length)return showToast('Aucune carte dans ce périmètre.');whiteSession={queue:queue.map(c=>c.id),currentId:queue[0].id,attempted:0,failed:[]};reviewMode='white';reviewSetup=false;reviewRevealed=false;renderReview();}
-    else if(action==='white-fail'){whiteSession.failed.push(whiteSession.currentId);whiteSession.attempted++;const id=whiteSession.queue.shift();whiteSession.queue.push(id);whiteSession.currentId=whiteSession.queue[0]||null;reviewRevealed=false;renderWhiteReview();}
-    else if(action==='white-pass'){whiteSession.attempted++;whiteSession.queue.shift();whiteSession.currentId=whiteSession.queue[0]||null;reviewRevealed=false;renderWhiteReview();}
+    else if(action==='start-white'){whiteStartedCardId=null;whiteStartedAt=0;const scope=collectScopes('white');const queue=shuffleCards(scopeCards(scope));if(!queue.length)return showToast('Aucune carte dans ce périmètre.');whiteSession={queue:queue.map(c=>c.id),currentId:queue[0].id,attempted:0,failed:[]};reviewMode='white';reviewSetup=false;reviewRevealed=false;renderReview();}
+    else if(action==='white-fail'){const now=Date.now();await dbPut('reviewLogs',{id:uid(),c:whiteSession.currentId,t:now,g:1,ms:Math.max(0,now-(whiteStartedAt||now)),k:'w',m:'none'});whiteSession.failed.push(whiteSession.currentId);whiteSession.attempted++;whiteStartedCardId=null;whiteStartedAt=0;const id=whiteSession.queue.shift();whiteSession.queue.push(id);whiteSession.currentId=whiteSession.queue[0]||null;reviewRevealed=false;renderWhiteReview();}
+    else if(action==='white-pass'){const now=Date.now();await dbPut('reviewLogs',{id:uid(),c:whiteSession.currentId,t:now,g:3,ms:Math.max(0,now-(whiteStartedAt||now)),k:'w',m:'none'});whiteSession.attempted++;whiteStartedCardId=null;whiteStartedAt=0;whiteSession.queue.shift();whiteSession.currentId=whiteSession.queue[0]||null;reviewRevealed=false;renderWhiteReview();}
     else if (action === 'reveal') { reviewRevealed = true; renderReview(); }
     else if (action === 'rate') { await rateCurrentCard(button.dataset.rating); }
     else if (action === 'create-mode') { createMode = button.dataset.mode; editingCardId = null; renderCreate(); }
     else if (action === 'show-manual') { createMode = 'manual'; renderCreate(); }
     else if (action === 'cancel-edit') { editingCardId = null; selectedDeckId = null; view = 'library'; render(); }
     else if (action === 'toggle-symbols') { const grid=document.querySelector(`[data-symbol-grid="${button.dataset.target}"]`); if(grid) grid.hidden=!grid.hidden; }
-    else if (action === 'insert-symbol') { const field=document.getElementById(button.dataset.target); if(field){ const start=field.selectionStart ?? field.value.length, end=field.selectionEnd ?? start, symbol=button.dataset.symbol || ''; field.setRangeText(symbol,start,end,'end'); field.focus(); } }
+    else if (action === 'insert-symbol') { const field=document.getElementById(button.dataset.target); if(field){ const start=field.selectionStart ?? field.value.length, end=field.selectionEnd ?? start, symbol=button.dataset.symbol || ''; field.setRangeText(symbol,start,end,'end'); field.focus(); const back=Number(button.dataset.cursorBack||0); if(back>0){const pos=field.selectionStart-back;field.setSelectionRange(pos,pos);} } }
     else if (action === 'copy-format') await copyPrompt();
     else if (action === 'open-deck') { selectedDeckId = button.dataset.id; renderDeckDetail(selectedDeckId); }
     else if (action === 'back-library') { selectedDeckId = null; renderLibrary(); }

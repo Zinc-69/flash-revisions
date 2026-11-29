@@ -1,6 +1,6 @@
-# Format FLASH v5 — import de flashcards IA
+# Format FLASH v6 — import de flashcards IA
 
-Le format est conçu pour accepter des cours de Terminale en mathématiques et physique-chimie, avec plusieurs matières et chapitres. Les champs `Q` et `A` acceptent du texte sur plusieurs lignes et des expressions LaTeX.
+Le format accepte les cours de Terminale générale, notamment spécialité mathématiques, mathématiques expertes et physique-chimie. Les champs `Q` et `A` acceptent plusieurs lignes et des expressions LaTeX.
 
 ## Structure
 
@@ -13,36 +13,55 @@ Q: Comment définir une suite par récurrence ?
 A: Une suite peut être définie par \(u_0=2\) et \(u_{n+1}=u_n+3\).
 TAGS: définition; méthode
 ##CARD
-Q: Exercice — Calculer \(u_1\) et \(u_2\).
-A: \(u_1=5\), puis \(u_2=8\).
-TAGS: exercice; suites
-
-#SUBJECT: Physique-chimie
-#CHAPTER: Ondes
-##CARD
-Q: Quelle relation relie la célérité, la longueur d'onde et la période ?
-A: \(v=\frac{\lambda}{T}\).
-TAGS: formule; unités
+Q: Quelle est l'unité d'une accélération ?
+A: \(\mathrm{m}\cdot\mathrm{s}^{-2}\), soit le mètre par seconde carrée.
+TAGS: physique; unités
 ```
 
-## Consignes pour l'IA
+## Consignes impératives pour l'IA
 
-1. Colle le prompt FLASH v5 dans ton IA, puis ajoute ta demande et ton cours complet.
-2. Tu peux demander de traiter tout le cours ou seulement une section précise. Les parties hors périmètre ne doivent pas devenir des cartes.
-3. Tu peux demander une synthèse, des définitions, propriétés, théorèmes, méthodes, démonstrations, exercices du cours ou exercices d'application avec correction.
-4. Demande à l'IA de respecter exactement les notations, conditions, unités et hypothèses du cours.
-5. Pour les formules, utilise LaTeX entre `\( ... \)` en ligne ou `\[ ... \]` pour une formule isolée. FLASH affiche les principales commandes mathématiques via MathML natif du navigateur.
-6. Répète `#SUBJECT` et `#CHAPTER` avant chaque groupe de cartes d'un nouveau chapitre ou d'une nouvelle matière.
+1. Respecte le périmètre exact demandé : cours complet ou sous-partie ciblée. Le contexte hors périmètre peut aider à comprendre, mais ne doit pas générer de cartes non demandées.
+2. Produis, selon la demande, des synthèses, définitions, propriétés, théorèmes, méthodes, démonstrations, pièges, exercices du cours ou exercices d'application corrigés.
+3. Respecte exactement les notations, hypothèses, conditions, conventions, unités et symboles du document fourni.
+4. Écris les formules en LaTeX, dans le même format que le clavier manuel FLASH. N'utilise pas des caractères Unicode décoratifs pour remplacer des indices ou exposants structurés.
+5. Réponds uniquement au format FLASH, sans introduction ni bloc Markdown autour des cartes.
 
-## Notations prises en charge
+## Écriture scientifique : syntaxe à utiliser
 
-Lettres grecques (`\alpha`, `\beta`, `\Delta`, `\lambda`, `\omega`), indices (`u_n`, `u_{n+1}`), puissances (`e^x`, `10^{-3}`), fractions (`\frac{a}{b}`), racines (`\sqrt{x}`), sommes (`\sum`), intégrales (`\int`), limites (`\lim`), ensembles (`\mathbb{R}`, `\in`, `\subset`), comparaisons (`\leq`, `\geq`, `\neq`), vecteurs (`\vec{F}`, `\overrightarrow{AB}`), flèches et fonctions usuelles. Le moteur intégré est un rendu MathML léger pour les notations courantes, pas un moteur LaTeX complet ; évite les environnements complexes `\begin{aligned}`. Le clavier manuel propose aussi des symboles Unicode adaptés au programme.
+| Besoin | Syntaxe | Exemple |
+|---|---|---|
+| Indice | `_{...}` | `u_{n+1}` |
+| Exposant | `^{...}` | `e^{x}` |
+| Puissance négative | `^{-1}`, `^{-2}`, etc. | `\mathrm{s}^{-2}` |
+| Produit d'unités | `\cdot` | `\mathrm{m}\cdot\mathrm{s}^{-1}` |
+| Ensemble | `\mathbb{...}` | `\mathbb{R}`, `\mathbb{Z}` |
+| Barre / conjugué | `\overline{...}` ou `\bar{...}` | `\overline{\mathbb{Z}}` |
+| Vecteur | `\vec{...}` ou `\overrightarrow{...}` | `\vec{F}`, `\overrightarrow{AB}` |
+| Fraction | `\frac{...}{...}` | `\frac{a}{b}` |
+| Racine | `\sqrt{...}` ou `\sqrt[n]{...}` | `\sqrt[3]{x}` |
+| Somme / produit | `\sum`, `\prod` | `\sum_{k=0}^{n} u_k` |
+| Limite / intégrale | `\lim`, `\int` | `\lim_{n\to\infty} u_n` |
+| Dérivée | `\frac{d}{dx}` | `\frac{df}{dx}` |
+
+### Unités et puissances
+
+Écrire les unités avec `\mathrm{}` pour éviter qu'elles soient interprétées comme des variables :
+
+- Vitesse : `\mathrm{m}\cdot\mathrm{s}^{-1}`
+- Accélération : `\mathrm{m}\cdot\mathrm{s}^{-2}`
+- Force : `\mathrm{kg}\cdot\mathrm{m}\cdot\mathrm{s}^{-2}`
+- Concentration : `\mathrm{mol}\cdot\mathrm{L}^{-1}`
+- Énergie par unité de temps : `\mathrm{J}\cdot\mathrm{s}^{-1}`
+
+## Limite du rendu
+
+FLASH utilise un parseur local léger qui convertit les notations prises en charge en MathML natif. Il gère les notations usuelles, indices, exposants, fractions, racines, accents, vecteurs, ensembles, sommes, produits, limites et unités, mais ne constitue pas un moteur LaTeX complet. Les environnements complexes (`aligned`, `cases`, tableaux mathématiques, macros personnelles) ne sont pas garantis.
 
 ## Règles d'import
 
 - Une carte commence par `##CARD`.
-- Chaque carte doit avoir un champ `Q:` et un champ `A:`.
+- Chaque carte doit contenir `Q:` et `A:`.
 - `TAGS:` est facultatif.
 - Les lignes suivantes sont ajoutées au champ Q ou A actuellement ouvert.
-- Les cartes sont classées dans la matière et le chapitre indiqués par les dernières métadonnées.
-- Les médias (photos, audio, vidéo) se joignent ensuite depuis l'éditeur manuel.
+- `#SUBJECT` et `#CHAPTER` classent les cartes ; répéter les métadonnées à chaque changement.
+- Les médias se joignent ensuite depuis l'éditeur manuel.

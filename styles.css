@@ -289,3 +289,19 @@ body{background:radial-gradient(ellipse at 50% -20%,rgba(71,99,137,.12),transpar
 .exam-item-actions { display:flex; align-items:center; gap:6px; flex:0 0 auto; }
 .exam-review-button { min-height:32px; padding:6px 9px; border:1px solid rgba(133,173,220,.25); border-radius:9px; background:rgba(83,129,184,.12); color:#c8dcf5; font-size:9px; white-space:nowrap; cursor:pointer; }
 @media(max-width:390px){ .exam-item { gap:7px; padding:9px; } .exam-item-date { width:48px; flex-basis:48px; padding-right:6px; } .exam-review-button { padding:5px 6px; font-size:8px; } }
+
+/* FLASH 6 — bibliothèque et ergonomie iPhone */
+.subject-row { display:flex; align-items:stretch; gap:7px; margin:12px 0 8px; }
+.subject-row .subject-folder { flex:1; min-width:0; margin:0; }
+.subject-delete { flex:0 0 42px; align-self:stretch; min-height:58px; color:#e7a0a8; border-color:rgba(240,120,133,.18); background:rgba(240,120,133,.06); font-size:20px; }
+.exam-item { align-items:center; }
+.exam-item-date { display:flex; flex-direction:column; align-items:center; justify-content:center; align-self:stretch; }
+.exam-item-info { display:flex; flex-direction:column; justify-content:center; align-self:stretch; gap:2px; }
+.exam-item-info small { margin-top:2px; line-height:1.45; }
+.exam-item-actions { align-self:center; }
+@media (max-width: 767px) {
+  /* Safari iOS zooms focused controls whose computed font-size is below 16px. */
+  .field input:not([type="checkbox"]):not([type="radio"]),
+  .field textarea, .field select, .search-input,
+  input[type="search"], input[type="text"], input[type="date"] { font-size:16px !important; }
+}
