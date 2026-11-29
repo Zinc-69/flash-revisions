@@ -1,4 +1,4 @@
-const CACHE_NAME = 'flash-pwa-v2.0.0';
+const CACHE_NAME = 'flash-pwa-v3.0.0';
 const APP_FILES = [
   './',
   './index.html',
