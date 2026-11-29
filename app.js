@@ -2,7 +2,7 @@
 'use strict';
 
 const DB_NAME = 'flash-local-v5';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const MAX_FILE_BYTES = 60 * 1024 * 1024;
 const DAY = 24 * 60 * 60 * 1000;
 const PROMPT_IA = `Tu es un professeur expert de Terminale générale, spécialités mathématiques et physique-chimie, et un concepteur exigeant de flashcards pour la mémorisation active.
@@ -69,15 +69,15 @@ let reviewSetup = true;
 let reviewMode = 'spaced';
 let activeReviewCardId = null;
 let reviewOrder = [];
+let reviewEarlyIds = new Set();
 let reviewStartedAt = 0;
 let reviewStartedCardId = null;
+let reviewWakeTimer = null;
 let whiteStartedAt = 0;
 let whiteStartedCardId = null;
-const FSRS_FUZZ_ENABLED = true;
-const FSRS_WEIGHTS = [0.212, 1.2931, 2.3065, 8.2956, 6.4133, 0.8334, 3.0194, 0.001, 1.8722, 0.1666, 0.796, 1.4835, 0.0614, 0.2629, 1.6483, 0.6014, 1.8729, 0.5425, 0.0912, 0.0658, 0.1542];
-const FSRS_DECAY = FSRS_WEIGHTS[20];
-const FSRS_FACTOR = Math.pow(0.9, -1 / FSRS_DECAY) - 1;
-const FSRS_TARGET_RETENTION = 0.90;
+const FSRS = window.FLASH_FSRS6;
+if (!FSRS || FSRS.VERSION !== 'FSRS-6.6.2') throw new Error('Le moteur FSRS-6.6.2 est introuvable.');
+let schedulerSettings = { desiredRetention: 0.90, dsRetention: 0.95, learningSteps: [60, 600], relearningSteps: [600], dayRolloverHour: 4, maximumInterval: 36500 };
 let whiteSession = { queue: [], currentId: null, attempted: 0, failed: [] };
 let expandedSubjects = new Set();
 const objectUrls = new Map();
@@ -159,8 +159,20 @@ async function saveReviewAtomically(card, log) {
   });
 }
 
-async function refreshData() {
-  let [cards, decks, logs] = await Promise.all([dbGetAll('cards'), dbGetAll('decks'), dbGetAll('reviewLogs')]);
+async function refreshData({ refreshLogs = true } = {}) {
+  let [cards, decks] = await Promise.all([dbGetAll('cards'), dbGetAll('decks')]);
+  const logs = refreshLogs ? await dbGetAll('reviewLogs') : allReviewLogs;
+
+  // Backward-compatible migration: preserve every card and its previous FSRS state.
+  for (const card of cards) {
+    let changed = false;
+    if (!card.schedulerState) { card.schedulerState = schedulerStateOf(card); changed = true; }
+    if (card.schedulerState === 'learning' && !Number.isFinite(Number(card.learningRemaining))) { card.learningRemaining = 2; changed = true; }
+    if (card.schedulerState === 'relearning' && !Number.isFinite(Number(card.learningRemaining))) { card.learningRemaining = 1; changed = true; }
+    if (!card.schedulerVersion) { card.schedulerVersion = FSRS.VERSION; changed = true; }
+    if (card.dueAt == null) { card.dueAt = Date.now(); changed = true; }
+    if (changed) await dbPut('cards', card);
+  }
 
   // V1 allowed several named piles for the same subject/chapter. V2 merges
   // those legacy piles into one subject + chapter group without deleting cards.
@@ -247,38 +259,91 @@ function localDayStart(timestamp = Date.now()) {
   return date.getTime();
 }
 
+// Anki-compatible day boundary: by default, a new review day begins at 04:00.
+function schedulerDayStart(timestamp = Date.now()) {
+  const date = new Date(timestamp);
+  const hour = clamp(Number(schedulerSettings.dayRolloverHour ?? 4), 0, 23);
+  date.setHours(hour, 0, 0, 0);
+  if (timestamp < date.getTime()) date.setDate(date.getDate() - 1);
+  return date.getTime();
+}
+
+function schedulerElapsedDays(lastReviewedAt, now = Date.now()) {
+  if (!lastReviewedAt) return 0;
+  return Math.max(0, Math.floor((schedulerDayStart(now) - schedulerDayStart(lastReviewedAt)) / DAY));
+}
+
+function schedulerStateOf(card) {
+  const known = ['new', 'learning', 'review', 'relearning'];
+  if (known.includes(card?.schedulerState)) return card.schedulerState;
+  if (Number(card?.fsrsStability) > 0 && Number(card?.fsrsDifficulty) > 0) {
+    return Number(card?.interval) > 0 ? 'review' : 'relearning';
+  }
+  return 'new';
+}
+
+function normalizeSchedulerSettings(value) {
+  const source = value && typeof value === 'object' ? value : {};
+  return {
+    desiredRetention: clamp(Number(source.desiredRetention) || 0.90, 0.70, 0.97),
+    dsRetention: clamp(Number(source.dsRetention) || 0.95, 0.75, 0.98),
+    learningSteps: [60, 600],
+    relearningSteps: [600],
+    dayRolloverHour: clamp(Number.isFinite(Number(source.dayRolloverHour)) ? Number(source.dayRolloverHour) : 4, 0, 23),
+    maximumInterval: clamp(Number(source.maximumInterval) || 36500, 1, 36500)
+  };
+}
+
 function getDueCards(now = Date.now()) {
   const filter = window.__flashReviewFilter;
-  const byId = new Map();
+  const entries = new Map();
+  const dsReasons = new Map();
   for (const card of allCards) {
-    if ((card.dueAt || 0) <= now && (!filter || filter.has(card.id))) byId.set(card.id, card);
+    if ((Number(card.dueAt) || 0) <= now && (!filter || filter.has(card.id))) {
+      entries.set(card.id, { card, sortAt: Number(card.dueAt) || 0, ds: false });
+    }
   }
 
-  // DS: progressive preparation, without a daily ceiling. This adds only the
-  // portion planned for today; the student can still start a white review of
-  // the complete DS scope at any time.
-  const todayStart = localDayStart(now);
+  // DS overlay: temporarily use a higher retention target for cards in each
+  // upcoming programme. The underlying FSRS state and normal due date are never
+  // changed by this overlay. No daily target/quota is used.
+  const today = schedulerDayStart(now);
   const upcoming = [...examPlans]
-    .filter(plan => plan.date && new Date(`${plan.date}T23:59:59`).getTime() >= now)
+    .filter(plan => plan.date && plan.date >= localDateInputValue(new Date(now)))
     .sort((a, b) => a.date.localeCompare(b.date));
-
   for (const plan of upcoming) {
-    const scoped = scopeCards(plan.scopes || []);
-    if (!scoped.length) continue;
-    const daysLeft = Math.max(1, Math.ceil((new Date(`${plan.date}T23:59:59`).getTime() - now) / DAY));
-    const alreadyCoveredToday = scoped.filter(card => (card.lastReviewedAt || 0) >= todayStart || byId.has(card.id)).length;
-    const dailyTarget = Math.ceil(scoped.length / daysLeft);
-    const needed = Math.max(0, dailyTarget - alreadyCoveredToday);
-    const candidates = scoped
-      .filter(card => !byId.has(card.id) && (card.dueAt || 0) > now && (card.lastReviewedAt || 0) < todayStart)
-      .sort((a, b) => {
-        const priority = card => (Number(card.fsrsDifficulty || 5) * 2) + (Number(card.lapses || 0) * 1.5) - Math.log1p(Number(card.fsrsStability || 0.3));
-        return priority(b) - priority(a) || (a.dueAt || 0) - (b.dueAt || 0);
-      });
-    for (const card of candidates.slice(0, needed)) byId.set(card.id, card);
+    const examTimestamp = new Date(`${plan.date}T12:00:00`).getTime();
+    const examDay = schedulerDayStart(examTimestamp);
+    const daysUntilExam = Math.max(0, Math.floor((examDay - today) / DAY));
+    const scoped = scopeCards(plan.scopes || [], Boolean(plan.allSubjects));
+    for (const card of scoped) {
+      if (filter && !filter.has(card.id)) continue;
+      if (schedulerDayStart(card.lastReviewedAt) >= today && card.lastReviewedAt) continue;
+      if (schedulerStateOf(card) !== 'review' || !card.lastReviewedAt || !(Number(card.fsrsStability) > 0)) {
+        if (!dsReasons.has(card.id) || plan.date < dsReasons.get(card.id).date) dsReasons.set(card.id, { date: plan.date, title: plan.title || 'DS' });
+        continue;
+      } // no duplicate same-day DS review
+      const elapsedAtExam = schedulerElapsedDays(card.lastReviewedAt, now) + daysUntilExam;
+      const predicted = FSRS.retrievability(card.fsrsStability, elapsedAtExam);
+      if (predicted >= schedulerSettings.dsRetention) continue;
+      const targetInterval = FSRS.nextInterval(card.fsrsStability, schedulerSettings.dsRetention);
+      const targetDue = schedulerDayStart(card.lastReviewedAt) + Math.max(1, Math.ceil(targetInterval)) * DAY;
+      // Make a threatened card available at least one full review day before its DS.
+      const latestSafeDay = examDay - DAY;
+      const reviewBy = Math.min(targetDue, latestSafeDay);
+      if (reviewBy > now) continue;
+      const previous = entries.get(card.id);
+      if (!previous) entries.set(card.id, { card, sortAt: reviewBy, ds: true, plan });
+      if (!dsReasons.has(card.id) || plan.date < dsReasons.get(card.id).date) {
+        dsReasons.set(card.id, { date: plan.date, title: plan.title || 'DS' });
+      }
+      if (previous) previous.ds = true;
+    }
   }
-
-  return [...byId.values()].sort((a, b) => (a.dueAt || 0) - (b.dueAt || 0));
+  window.__flashDSReasons = dsReasons;
+  return [...entries.values()]
+    .sort((a, b) => a.sortAt - b.sortAt || (Number(b.card.fsrsDifficulty) || 0) - (Number(a.card.fsrsDifficulty) || 0))
+    .map(entry => entry.card);
 }
 
 function updateNavCount() {
@@ -291,7 +356,11 @@ function updateNavCount() {
 }
 
 function setView(nextView) {
-  if (nextView !== 'review') window.__flashReviewFilter = null;
+  if (nextView !== 'review') {
+    reviewEarlyIds.clear();
+    window.__flashReviewFilter = null;
+    if (reviewWakeTimer) { clearTimeout(reviewWakeTimer); reviewWakeTimer = null; }
+  }
   if (nextView === 'review') {
     reviewSetup = true; reviewMode = 'spaced';
     reviewOrder = []; activeReviewCardId = null;
@@ -351,7 +420,7 @@ function linksHTML(links) {
 
 const TEX_SYMBOLS = {
   alpha:'α', beta:'β', gamma:'γ', Gamma:'Γ', delta:'δ', Delta:'Δ', epsilon:'ε', varepsilon:'ϵ', zeta:'ζ', eta:'η', theta:'θ', Theta:'Θ', iota:'ι', kappa:'κ', lambda:'λ', Lambda:'Λ', mu:'μ', nu:'ν', xi:'ξ', Xi:'Ξ', pi:'π', Pi:'Π', rho:'ρ', sigma:'σ', Sigma:'Σ', tau:'τ', upsilon:'υ', Upsilon:'Υ', phi:'φ', varphi:'ϕ', Phi:'Φ', chi:'χ', psi:'ψ', Psi:'Ψ', omega:'ω', Omega:'Ω',
-  infty:'∞', times:'×', cdot:'·', cdotp:'·', div:'÷', pm:'±', mp:'∓', le:'≤', leq:'≤', ge:'≥', geq:'≥', neq:'≠', approx:'≈', equiv:'≡', propto:'∝', to:'→', rightarrow:'→', Rightarrow:'⇒', leftarrow:'←', Leftarrow:'⇐', leftrightarrow:'↔', Leftrightarrow:'⇔', implies:'⇒', iff:'⇔', in:'∈', notin:'∉', subset:'⊂', subseteq:'⊆', cup:'∪', cap:'∩', emptyset:'∅', forall:'∀', exists:'∃', partial:'∂', nabla:'∇', sum:'∑', prod:'∏', int:'∫', lim:'lim', sin:'sin', cos:'cos', tan:'tan', ln:'ln', log:'log', exp:'exp', max:'max', min:'min', perp:'⊥', parallel:'∥', angle:'∠', degree:'°', circ:'∘', land:'∧', lor:'∨', neg:'¬', dots:'…', cdots:'⋯',
+  infty:'∞', mid:'∣', nmid:'∤', ni:'∋', not:'¬', lvert:'|', rvert:'|', lVert:'‖', rVert:'‖', Vert:'‖', prime:'′', Re:'Re', Im:'Im', triangle:'△', times:'×', cdot:'·', cdotp:'·', div:'÷', pm:'±', mp:'∓', le:'≤', leq:'≤', ge:'≥', geq:'≥', neq:'≠', approx:'≈', equiv:'≡', propto:'∝', to:'→', rightarrow:'→', Rightarrow:'⇒', leftarrow:'←', Leftarrow:'⇐', leftrightarrow:'↔', Leftrightarrow:'⇔', implies:'⇒', iff:'⇔', in:'∈', notin:'∉', subset:'⊂', subseteq:'⊆', cup:'∪', cap:'∩', emptyset:'∅', forall:'∀', exists:'∃', partial:'∂', nabla:'∇', sum:'∑', prod:'∏', int:'∫', lim:'lim', mod:'mod', sin:'sin', cos:'cos', tan:'tan', ln:'ln', log:'log', exp:'exp', max:'max', min:'min', perp:'⊥', parallel:'∥', angle:'∠', degree:'°', circ:'∘', oplus:'⊕', ominus:'⊖', otimes:'⊗', land:'∧', lor:'∨', neg:'¬', dots:'…', cdots:'⋯',
 };
 function mathML(tex) {
   const src=String(tex).trim(); let i=0;
@@ -363,6 +432,8 @@ function mathML(tex) {
       i++;let name='';while(i<src.length && /[A-Za-z]/.test(src[i]))name+=src[i++];
       if(!name){const c=src[i++]||'';return `<mo>${escMath(c)}</mo>`;}
       if(name==='frac'){const a=group(),b=group();return `<mfrac>${a}${b}</mfrac>`;}
+      if(name==='binom'){const a=group(),b=group();return `<mrow><mo>(</mo><mfrac linethickness="0">${a}${b}</mfrac><mo>)</mo></mrow>`;}
+      if(name==='pmod'){const v=group();return `<mrow><mo>(</mo><mi>mod</mi>${v}<mo>)</mo></mrow>`;}
       if(name==='sqrt'){if(src[i]==='['){i++;let index='';while(i<src.length&&src[i]!==']')index+=src[i++];if(src[i]===']')i++;return `<mroot>${group()}<mn>${escMath(index)}</mn></mroot>`;}return `<msqrt>${group()}</msqrt>`;}
       if(name==='vec'||name==='overrightarrow'||name==='widehat'||name==='hat'||name==='bar'||name==='overline'||name==='dot'||name==='ddot'){const v=group();const accent=({vec:'→',overrightarrow:'→',widehat:'ˆ',hat:'ˆ',bar:'¯',overline:'¯',dot:'˙',ddot:'¨'})[name];return `<mover accent="true">${v}<mo>${accent}</mo></mover>`;}
       if(name==='text'||name==='mathrm'||name==='mathbf'||name==='mathbb'||name==='mathcal'||name==='operatorname'){
@@ -419,9 +490,9 @@ function renderHome() {
   const nextExam = [...examPlans].filter(plan => new Date(`${plan.date}T23:59:59`).getTime() >= Date.now()).sort((a,b)=>a.date.localeCompare(b.date))[0];
   const exam = nextExam ? ` · DS le ${new Date(nextExam.date+'T12:00:00').toLocaleDateString('fr-FR')}` : '';
   main.innerHTML = `<div class="page-heading"><div><div class="eyebrow">TON ESPACE DE RÉVISION</div><h1>FLASH.</h1><p class="subtitle">${esc(fullDateLabel())}${esc(exam)}</p></div></div>
-    <section class="hero-card hero-card-large" role="button" tabindex="0" data-action="start-review"><div class="hero-top"><span class="hero-label">Pile du moment</span><span class="hero-date">Toutes matières confondues</span></div>
-    <div class="hero-number">${due.length}</div><div class="hero-caption">${due.length===1?'carte à réviser':'cartes à réviser'}</div>
-    <div class="hero-footer"><span class="hero-meta">${allCards.length} cartes · ${allDecks.length} chapitres</span><button class="primary-button" data-action="start-review" ${due.length?'':'disabled'}>Commencer →</button></div></section>`;
+    <button type="button" class="hero-card hero-card-large" data-action="start-review" aria-label="Commencer la pile du moment, ${due.length} cartes disponibles" ${due.length?'':'disabled'}><span class="hero-top"><span class="hero-label">Pile du moment</span><span class="hero-date">Toutes matières confondues</span></span>
+    <span class="hero-number">${due.length}</span><span class="hero-caption">${due.length===1?'carte à réviser':'cartes à réviser'}</span>
+    <span class="hero-footer"><span class="hero-meta">${allCards.length} cartes · ${allDecks.length} chapitres</span><span class="primary-button">Commencer →</span></span></button>`;
 }
 
 function deckRowHTML(deck) {
@@ -456,8 +527,9 @@ function collectScopes(prefix) {
   return scopes;
 }
 
-function scopeLabel(scopes) {
-  if (!scopes?.length) return 'Toutes les matières';
+function scopeLabel(scopes, allSubjects = false) {
+  if (allSubjects) return 'Toutes les matières';
+  if (!scopes?.length) return 'Aucun contenu sélectionné';
   return scopes.map(scope => {
     if (!scope.chapters?.length) return `${scope.subject} (matière entière)`;
     const names = scope.chapters.map(id => getDeck(id)?.chapter).filter(Boolean);
@@ -471,48 +543,71 @@ function renderExamList() {
   return [...upcoming].sort((a,b)=>a.date.localeCompare(b.date)).map(plan => {
     const left = Math.ceil((new Date(`${plan.date}T23:59:59`).getTime() - Date.now()) / DAY);
     const status = left < 0 ? 'Passé' : left === 0 ? "Aujourd'hui" : `J-${left}`;
-    return `<article class="exam-item"><div class="exam-item-date"><strong>${new Date(plan.date+'T12:00:00').toLocaleDateString('fr-FR',{day:'2-digit',month:'short'})}</strong><small>${status}</small></div><div class="exam-item-info"><strong>${esc(plan.title || 'Devoir surveillé')}</strong><small>${esc(scopeLabel(plan.scopes))}</small></div><div class="exam-item-actions"><button class="exam-review-button" data-action="review-exam" data-id="${esc(plan.id)}">Réviser tout</button><button class="mini-button exam-delete" data-action="delete-exam" data-id="${esc(plan.id)}" aria-label="Supprimer ce DS">×</button></div></article>`;
+    return `<article class="exam-item"><div class="exam-item-date"><strong>${new Date(plan.date+'T12:00:00').toLocaleDateString('fr-FR',{day:'2-digit',month:'short'})}</strong><small>${status}</small></div><div class="exam-item-info"><strong>${esc(plan.title || 'Devoir surveillé')}</strong><small>${esc(scopeLabel(plan.scopes, plan.allSubjects))}</small></div><div class="exam-item-actions"><button class="exam-review-button" data-action="review-exam" data-id="${esc(plan.id)}">Réviser tout</button><button class="mini-button exam-delete" data-action="delete-exam" data-id="${esc(plan.id)}" aria-label="Supprimer ce DS">×</button></div></article>`;
   }).join('');
 }
 
 function renderReview() {
+  if (reviewWakeTimer) { clearTimeout(reviewWakeTimer); reviewWakeTimer = null; }
   if (reviewSetup) {
     main.innerHTML=`<div class="page-heading"><div><div class="eyebrow">RÉVISIONS</div><h1>Pile du moment.</h1><p class="subtitle">Toutes tes cartes disponibles, sans quota quotidien ni limite de session.</p></div></div>
     <section class="form-card exam-panel"><div class="section-head"><h2>Programmer un DS</h2><span class="eyebrow">ÉCHÉANCE</span></div>
+      <div class="field"><label for="exam-title">Nom du DS (facultatif)</label><input id="exam-title" type="text" maxlength="60" placeholder="Ex. DS de mathématiques"></div>
       <div class="field exam-date-field"><label for="exam-date">Date du DS</label><input id="exam-date" type="date" min="${localDateInputValue()}" value=""></div>
       <div class="field"><label>Matières et chapitres concernés</label><p class="inline-note">Coche une matière pour tout inclure, ou sélectionne seulement certains chapitres. Tu peux combiner plusieurs matières. Ne rien cocher inclut toutes les matières.</p>${renderScopePicker('exam')}</div>
       <button class="primary-button" data-action="save-exam">Ajouter ce DS</button>
-      <p class="inline-note">Chaque carte concernée est programmée en avance au fil des jours. Une même carte n'est pas ajoutée plusieurs fois le même jour au titre du DS.</p></section>
+      <p class="inline-note">FLASH estime la rétention prévue au jour du DS et avance les cartes qui risquent de passer sous la cible. Aucun quota quotidien n'est appliqué.</p></section>
     <section class="section"><div class="section-head"><h2>DS à venir</h2><span class="eyebrow">SUIVI</span></div><div class="exam-list">${renderExamList()}</div></section>
     <section class="section"><h2>Révision espacée</h2><button class="hero-card review-launch" data-action="start-spaced"><strong>Commencer la pile du moment</strong><span>${getDueCards().length} cartes disponibles · aucune limite de révision</span></button></section>
-    <section class="section"><h2>Révision blanche</h2><div class="form-card"><p class="inline-note">Choisis librement plusieurs matières et chapitres. Une matière cochée sans chapitre sélectionné inclut toute la matière ; ne rien cocher inclut toutes les matières. Les cartes ratées reviennent en fin de pile, sans modifier leur planification.</p>
+    <section class="section"><h2>Révision blanche</h2><div class="form-card"><p class="inline-note">Choisis librement plusieurs matières et chapitres. Une matière cochée sans chapitre sélectionné inclut toute la matière ; ne rien cocher inclut toutes les matières. Les cartes ratées reviennent en fin de pile, sans modifier leur planification FSRS.</p>
       <div class="field"><label>Matières et chapitres</label>${renderScopePicker('white')}</div>
       <button class="primary-button" data-action="start-white">Lancer la révision blanche</button></div></section>`;
     return;
   }
   if(reviewMode==='white') return renderWhiteReview();
-  const queue = reviewOrder.map(id => allCards.find(card=>card.id===id)).filter(Boolean);
-  const card = queue[0] || null;
-  if(!card){
+
+  const now = Date.now();
+  const queuedCards = reviewOrder.map(id => allCards.find(card => card.id === id)).filter(Boolean);
+  const card = queuedCards.find(item => cardAvailableInSession(item, now)) || null;
+
+  if(!card) {
+    const pending = queuedCards.filter(item => !cardAvailableInSession(item, now)).sort((a,b) => a.dueAt - b.dueAt);
+    if (pending.length) {
+      const next = pending[0];
+      const waitMs = Math.max(0, next.dueAt - now);
+      const waitLabel = waitMs < 60000 ? 'moins d’une minute' : waitMs < 3600000 ? `${Math.ceil(waitMs/60000)} min` : `${Math.floor(waitMs/3600000)} h ${Math.ceil((waitMs%3600000)/60000)} min`;
+      main.innerHTML=`<div class="page-heading"><div><div class="eyebrow">APPRENTISSAGE EN COURS</div><h1>Petite pause.</h1><p class="subtitle">Toutes les autres cartes de ta session sont traitées.</p></div><button class="ghost-button" data-action="review-setup">Quitter</button></div>
+        <section class="form-card learning-wait-card"><div class="learning-wait-icon">◷</div><h2>Prochaine étape dans ${waitLabel}</h2><p class="subtitle">Une carte revient automatiquement dès que son étape d’apprentissage ou de réapprentissage arrive à échéance. Tu peux laisser FLASH ouvert.</p><div class="stats-row"><span>Cartes en attente</span><strong>${pending.length}</strong></div><div class="stats-row"><span>Réponses effectuées</span><strong>${reviewSession.reviewed}</strong></div><button class="secondary-button" data-action="review-setup">Terminer cette session</button></section>`;
+      reviewWakeTimer = setTimeout(() => {
+        if (view === 'review' && !reviewSetup && reviewMode === 'spaced') renderReview();
+      }, Math.min(Math.max(500, waitMs + 100), 2147480000));
+      return;
+    }
     const remaining = getDueCards().length;
-    main.innerHTML=`<div class="page-heading"><div><div class="eyebrow">PILE DU MOMENT</div><h1>Pile du moment terminée.</h1><p class="subtitle">${reviewSession.reviewed} carte(s) travaillée(s).</p></div></div><div class="empty-state"><p>${remaining ? `${remaining} carte(s) sont encore disponibles.` : 'Tu as terminé toutes les cartes actuellement dues et prévues par tes DS.'}</p>${remaining?`<button class="primary-button" data-action="continue-spaced">Continuer les révisions →</button>`:''}<button class="secondary-button" data-action="review-setup">Retour aux révisions</button></div>`;
+    main.innerHTML=`<div class="page-heading"><div><div class="eyebrow">PILE DU MOMENT</div><h1>Pile du moment terminée.</h1><p class="subtitle">${reviewSession.reviewed} réponse(s) effectuée(s).</p></div></div><div class="empty-state"><p>${remaining ? `${remaining} carte(s) sont encore disponibles.` : 'Tu as terminé toutes les cartes actuellement dues et prévues par tes DS.'}</p>${remaining?`<button class="primary-button" data-action="continue-spaced">Continuer les révisions →</button>`:''}<button class="secondary-button" data-action="review-setup">Retour aux révisions</button></div>`;
     return;
   }
+
   activeReviewCardId=card.id;
   if (reviewStartedCardId !== card.id) { reviewStartedCardId = card.id; reviewStartedAt = Date.now(); }
   const deck=getDeck(card.deckId);
-  const total=reviewSession.total||queue.length;
-  const recallEstimate = Number.isFinite(Number(card.fsrsStability)) && Number.isFinite(Number(card.fsrsDifficulty)) && card.lastReviewedAt
-    ? `Rappel estimé : ${Math.round(fsrsRetrievability(card.fsrsStability, Math.max(0, Math.round((localDayStart(Date.now())-localDayStart(card.lastReviewedAt))/DAY)))*100)} %`
-    : 'Première révision';
+  const total=Math.max(reviewSession.total||queuedCards.length, reviewSession.reviewed + queuedCards.length);
+  reviewSession.total = total;
+  const elapsedForDisplay = schedulerElapsedDays(card.lastReviewedAt, Date.now());
+  const recallEstimate = Number(card.fsrsStability) > 0 && card.lastReviewedAt
+    ? `Rappel estimé : ${Math.round(fsrsRetrievability(card.fsrsStability, elapsedForDisplay) * 100)} %`
+    : (schedulerStateOf(card) === 'new' ? 'Nouvelle carte' : 'En apprentissage');
+  const dsReason = window.__flashDSReasons?.get(card.id);
+  const stateLabel = ({ new: 'Nouvelle', learning: 'Apprentissage', review: 'Révision', relearning: 'Réapprentissage' })[schedulerStateOf(card)];
   main.innerHTML=`<div class="page-heading"><div><div class="eyebrow">PILE DU MOMENT</div><h1>À toi de jouer.</h1><p class="subtitle">${esc(deck?deck.subject+' · '+deck.chapter:'')}</p></div><button class="ghost-button" data-action="review-setup">Quitter</button></div>
-  <div class="review-progress"><span>${queue.length} dans cette session</span><div class="progress-track"><div class="progress-fill" style="width:${Math.round(100*(reviewSession.reviewed)/Math.max(1,total))}%"></div></div><span>${reviewSession.reviewed}/${total}</span></div>
-  <div class="card-stack"><article class="flashcard"><div class="card-meta"><span class="card-tag">${esc(deck?deck.subject+' · '+deck.chapter:'')}</span><span>${esc(recallEstimate)}</span></div><div class="card-side-label">QUESTION</div>${cardSideHTML(card,'question')}${reviewRevealed?`<hr class="separator"><div class="card-side-label">RÉPONSE</div>${cardSideHTML(card,'answer')}`:''}</article></div>
-  ${reviewRevealed?`<div class="rating-grid"><button class="rating-button again" data-action="rate" data-rating="again"><strong>Encore</strong><small>10 min</small></button><button class="rating-button hard" data-action="rate" data-rating="hard"><strong>Difficile</strong><small>${nextIntervalPreview(card,'hard')}</small></button><button class="rating-button good" data-action="rate" data-rating="good"><strong>Bien</strong><small>${nextIntervalPreview(card,'good')}</small></button><button class="rating-button easy" data-action="rate" data-rating="easy"><strong>Facile</strong><small>${nextIntervalPreview(card,'easy')}</small></button></div>`:`<button class="primary-button reveal-button" data-action="reveal">Afficher la réponse ↓</button>`}`;
+  <div class="review-progress"><span>${queuedCards.length} dans cette session</span><div class="progress-track"><div class="progress-fill" style="width:${Math.min(100,Math.round(100*(reviewSession.reviewed)/Math.max(1,total)))}%"></div></div><span>${reviewSession.reviewed}/${total}</span></div>
+  <div class="card-stack"><article class="flashcard"><div class="card-meta"><span class="card-tag">${esc(deck?deck.subject+' · '+deck.chapter:'')}</span><span>${esc(stateLabel)} · ${esc(recallEstimate)}</span></div>${dsReason?`<div class="ds-priority-note">Préparation DS · ${esc(dsReason.title)}</div>`:''}<div class="card-side-label">QUESTION</div>${cardSideHTML(card,'question')}${reviewRevealed?`<hr class="separator"><div class="card-side-label">RÉPONSE</div>${cardSideHTML(card,'answer')}`:''}</article></div>
+  ${reviewRevealed?`<div class="rating-grid"><button class="rating-button again" data-action="rate" data-rating="again"><strong>Encore</strong><small>${nextIntervalPreview(card,'again')}</small></button><button class="rating-button hard" data-action="rate" data-rating="hard"><strong>Difficile</strong><small>${nextIntervalPreview(card,'hard')}</small></button><button class="rating-button good" data-action="rate" data-rating="good"><strong>Bien</strong><small>${nextIntervalPreview(card,'good')}</small></button><button class="rating-button easy" data-action="rate" data-rating="easy"><strong>Facile</strong><small>${nextIntervalPreview(card,'easy')}</small></button></div>`:`<button class="primary-button reveal-button" data-action="reveal">Afficher la réponse ↓</button>`}`;
 }
 
-function scopeCards(scopes){
-  if(!scopes || scopes==='all' || (Array.isArray(scopes) && scopes.length===0)) return [...allCards];
+function scopeCards(scopes, emptyMeansAll = true){
+  if (scopes === 'all' || scopes == null) return [...allCards];
+  if (Array.isArray(scopes) && scopes.length === 0) return emptyMeansAll ? [...allCards] : [];
   if(typeof scopes==='string'){
     if(scopes.startsWith('deck:')) return allCards.filter(card=>card.deckId===scopes.slice(5));
     if(scopes.startsWith('subject:')) return allCards.filter(card=>getDeck(card.deckId)?.subject===scopes.slice(8));
@@ -524,11 +619,14 @@ function scopeCards(scopes){
   });
 }
 function shuffleCards(list){const a=[...list];for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a;}
+function cardAvailableInSession(card, now = Date.now()) { return (Number(card?.dueAt) || 0) <= now || reviewEarlyIds.has(card?.id); }
 
 function startSpacedSession(cardsOverride = null) {
   reviewStartedCardId = null; reviewStartedAt = 0;
-  const available = shuffleCards(cardsOverride || getDueCards());
+  const available = cardsOverride ? shuffleCards(cardsOverride) : getDueCards();
   reviewOrder = available.map(card=>card.id);
+  // Explicit DS-program sessions may review future-due cards once, without changing their stored due date.
+  reviewEarlyIds = new Set(cardsOverride ? available.map(card => card.id) : []);
   activeReviewCardId = reviewOrder[0] || null;
   reviewSession = { reviewed: 0, total: available.length };
   reviewMode = 'spaced'; reviewSetup = false; reviewRevealed = false;
@@ -544,7 +642,7 @@ function normalizeLegacyExam(oldPlan) {
     const deck=getDeck(oldPlan.scope.slice(5));
     if(deck) scopes=[{subject:deck.subject,chapters:[deck.id]}];
   }
-  return [{id:uid(),date:oldPlan.date,title:'Devoir surveillé',scopes}];
+  return [{id:uid(),date:oldPlan.date,title:'Devoir surveillé',scopes,allSubjects:scopes.length===0}];
 }
 
 function renderWhiteReview(){
@@ -557,134 +655,258 @@ function renderWhiteReview(){
 function clamp(value, min, max) { return Math.min(max, Math.max(min, value)); }
 
 function fsrsRetrievability(stability, elapsedDays) {
-  const safeStability=Math.max(0.001,Number(stability)||0.3);
-  return Math.pow(1 + FSRS_FACTOR * Math.max(0,elapsedDays) / safeStability, -FSRS_DECAY);
+  return FSRS.retrievability(stability, elapsedDays);
 }
 
-function fsrsNextState(card, rating, now=Date.now()) {
-  const G = ({again:1,hard:2,good:3,easy:4})[rating];
-  if(!G) throw new Error('Évaluation inconnue.');
-  const w=FSRS_WEIGHTS;
-  const hasState=Number.isFinite(Number(card.fsrsStability)) && Number.isFinite(Number(card.fsrsDifficulty));
-  let stability, difficulty, retrievability=1;
-  if(!hasState){
-    stability=w[G-1];
-    difficulty=clamp(w[4]-Math.exp(w[5]*(G-1))+1,1,10);
-  } else {
-    stability=Math.max(0.001,Number(card.fsrsStability));
-    difficulty=clamp(Number(card.fsrsDifficulty),1,10);
-    const elapsedDays = card.lastReviewedAt
-      ? Math.max(0, Math.round((localDayStart(now)-localDayStart(card.lastReviewedAt))/DAY))
-      : 1;
-    const deltaDifficulty=-w[6]*(G-3);
-    const intermediateDifficulty=difficulty+deltaDifficulty*(10-difficulty)/9;
-    const targetDifficulty=w[4]-Math.exp(w[5]*(4-1))+1;
-    const nextDifficulty=clamp(w[7]*targetDifficulty+(1-w[7])*intermediateDifficulty,1,10);
-
-    if(elapsedDays===0){
-      let multiplier=Math.pow(stability,-w[19])*Math.exp(w[17]*(G-3+w[18]));
-      if(G>=2) multiplier=Math.max(multiplier,1);
-      stability*=multiplier;
-    } else {
-      retrievability=fsrsRetrievability(stability,elapsedDays);
-      if(G===1){
-        const postLapse=w[11]*Math.pow(difficulty,-w[12])*(Math.pow(stability+1,w[13])-1)*Math.exp(w[14]*(1-retrievability));
-        const shortTermCap=stability*Math.exp(-w[17]*w[18]);
-        stability=Math.min(postLapse,shortTermCap);
-      } else {
-        const gradeFactor=G===2?w[15]:(G===4?w[16]:1);
-        stability=stability*(1+(Math.exp(w[8])*(11-difficulty)*Math.pow(stability,-w[9])*(Math.exp(w[10]*(1-retrievability))-1)*gradeFactor));
-      }
-    }
-    difficulty=nextDifficulty;
-  }
-  stability=clamp(Number.isFinite(stability)?stability:0.1,0.001,36500);
-  return {stability,difficulty,retrievability,intervalDays:stability};
+function fsrsStatesForCard(card, now = Date.now()) {
+  const memory = (Number(card.fsrsStability) > 0 && Number(card.fsrsDifficulty) > 0)
+    ? { stability: Number(card.fsrsStability), difficulty: Number(card.fsrsDifficulty) }
+    : null;
+  return FSRS.nextStates(memory, schedulerElapsedDays(card.lastReviewedAt, now), schedulerSettings.desiredRetention);
 }
 
-function stableHash(value) {
-  let h = 2166136261;
-  for (let i=0;i<String(value).length;i++) { h ^= String(value).charCodeAt(i); h = Math.imul(h,16777619); }
-  return h >>> 0;
-}
-
-// Deterministic constrained fuzz inspired by Anki's interval fuzzing.
-// It only applies to intervals >= 3 days and never schedules earlier than
-// the previous interval when FSRS proposes an increase.
-function applyIntervalFuzz(days, card, now=Date.now()) {
-  const rounded = Math.max(1, Math.round(days));
-  if (!FSRS_FUZZ_ENABLED || rounded < 3) return rounded;
-  const previous = Math.max(0, Math.round(Number(card.interval) || 0));
-  const min = Math.max(2, Math.round(rounded * 0.95 - 1), rounded > previous ? previous + 1 : 1);
-  const max = Math.max(min, Math.round(rounded * 1.05 + 1));
-  const seed = stableHash(`${card.id}|${rounded}`);
-  return min + (seed % (max - min + 1));
+function randomFuzzFactor() {
+  try {
+    const array = new Uint32Array(1);
+    crypto.getRandomValues(array);
+    return array[0] / 4294967296;
+  } catch { return Math.random(); }
 }
 
 function intervalLabel(days) {
-  if(days<1) return `${Math.max(1,Math.round(days*24))} h`;
-  if(days<30) return `${Math.max(1,Math.round(days))} j`;
-  if(days<365) return `${Math.round(days/30)} mois`;
-  return `${(days/365).toFixed(1).replace('.',',')} an(s)`;
+  if (days < 1) {
+    const minutes = Math.max(1, Math.round(days * 24 * 60));
+    if (minutes < 60) return `${minutes} min`;
+    return `${Math.round(minutes / 60)} h`;
+  }
+  if (days < 30) return `${Math.max(1, Math.round(days))} j`;
+  if (days < 365) return `${Math.round(days / 30)} mois`;
+  return `${(days / 365).toFixed(1).replace('.', ',')} an(s)`;
+}
+
+function formatFuzzRange(interval, minimum = 1) {
+  const max = schedulerSettings.maximumInterval;
+  const [low, high] = FSRS.constrainedFuzzBounds(interval, minimum, max);
+  if (low === high) return intervalLabel(low);
+  return `${intervalLabel(low)} – ${intervalLabel(high)}`;
+}
+
+function reviewIntervalsForStates(card, states, fuzzFactor) {
+  const max = schedulerSettings.maximumInterval;
+  const previous = Math.max(0, Math.round(Number(card.interval) || 0));
+  const hardMin = Math.max(1, FSRS.minimumReviewFuzzInterval(states.hard.interval, previous, max));
+  const hard = FSRS.applyFuzz(states.hard.interval, hardMin, max, fuzzFactor);
+  const goodMin = Math.max(hard + 1, FSRS.minimumReviewFuzzInterval(states.good.interval, previous, max), 1);
+  const good = FSRS.applyFuzz(states.good.interval, goodMin, max, fuzzFactor);
+  const easyMin = Math.max(good + 1, FSRS.minimumReviewFuzzInterval(states.easy.interval, previous, max), 1);
+  const easy = FSRS.applyFuzz(states.easy.interval, easyMin, max, fuzzFactor);
+  return { hard, good, easy };
+}
+
+function graduationInterval(states, grade, fuzzFactor) {
+  const max = schedulerSettings.maximumInterval;
+  if (grade === 'good') return FSRS.applyFuzz(Math.max(1, states.good.interval), 1, max, fuzzFactor);
+  // Anki ensures Easy is at least one day longer than the corresponding Good interval.
+  const good = FSRS.applyFuzz(Math.max(1, states.good.interval), 1, max, fuzzFactor);
+  return FSRS.applyFuzz(Math.max(1, states.easy.interval), good + 1, max, fuzzFactor);
+}
+
+function previewGraduationInterval(states, grade) {
+  const max = schedulerSettings.maximumInterval;
+  if (grade === 'good') return formatFuzzRange(states.good.interval, 1);
+  const [, goodUpper] = FSRS.constrainedFuzzBounds(states.good.interval, 1, max);
+  return formatFuzzRange(states.easy.interval, goodUpper + 1);
 }
 
 function nextIntervalPreview(card, rating) {
-  if(rating==='again') return '10 min';
-  const next=fsrsNextState(card,rating);
-  const days=(next.stability/FSRS_FACTOR)*(Math.pow(FSRS_TARGET_RETENTION,-1/FSRS_DECAY)-1);
-  return intervalLabel(applyIntervalFuzz(days,card));
+  const state = schedulerStateOf(card);
+  const remaining = Math.max(1, Number(card.learningRemaining) || (state === 'relearning' ? 1 : 2));
+  if (state === 'new' || state === 'learning') {
+    if (rating === 'again') return '1 min';
+    if (rating === 'hard') return remaining > 1 ? '5 min 30' : '10 min';
+    if (rating === 'good' && remaining > 1) return '10 min';
+  } else if (state === 'relearning') {
+    if (rating === 'again') return '10 min';
+    if (rating === 'hard') return '15 min';
+  } else if (rating === 'again') return '10 min';
+  const states = fsrsStatesForCard(card);
+  if (state === 'review') {
+    const ranges = previewReviewIntervals(card, states);
+    return ranges[rating];
+  }
+  return previewGraduationInterval(states, rating);
+}
+
+function previewReviewIntervals(card, states) {
+  const max = schedulerSettings.maximumInterval;
+  const previous = Math.max(0, Math.round(Number(card.interval) || 0));
+  const hardMin = Math.max(1, FSRS.minimumReviewFuzzInterval(states.hard.interval, previous, max));
+  const [hardLow, hardHigh] = FSRS.constrainedFuzzBounds(states.hard.interval, hardMin, max);
+  const goodMin = Math.max(hardHigh + 1, FSRS.minimumReviewFuzzInterval(states.good.interval, previous, max), 1);
+  const [goodLow, goodHigh] = FSRS.constrainedFuzzBounds(states.good.interval, goodMin, max);
+  const easyMin = Math.max(goodHigh + 1, FSRS.minimumReviewFuzzInterval(states.easy.interval, previous, max), 1);
+  const [easyLow, easyHigh] = FSRS.constrainedFuzzBounds(states.easy.interval, easyMin, max);
+  return {
+    hard: hardLow === hardHigh ? intervalLabel(hardLow) : `${intervalLabel(hardLow)} – ${intervalLabel(hardHigh)}`,
+    good: goodLow === goodHigh ? intervalLabel(goodLow) : `${intervalLabel(goodLow)} – ${intervalLabel(goodHigh)}`,
+    easy: easyLow === easyHigh ? intervalLabel(easyLow) : `${intervalLabel(easyLow)} – ${intervalLabel(easyHigh)}`
+  };
+}
+
+function applyGraduation(card, grade, states, now, fuzzFactor) {
+  const days = graduationInterval(states, grade, fuzzFactor);
+  card.schedulerState = 'review';
+  card.learningRemaining = 0;
+  card.interval = days;
+  card.fsrsScheduledDays = days;
+  card.dueAt = schedulerDayStart(now) + days * DAY;
+  card.repetitions = (Number(card.repetitions) || 0) + 1;
+  return days;
+}
+
+function fsrsSchedulerAnswer(card, rating, now = Date.now()) {
+  const stateBefore = schedulerStateOf(card);
+  const remainingBefore = Number(card.learningRemaining) || (stateBefore === 'relearning' ? 1 : 2);
+  const memoryBefore = {
+    stability: Number(card.fsrsStability) || 0,
+    difficulty: Number(card.fsrsDifficulty) || 0
+  };
+  const lastReviewedBefore = Number(card.lastReviewedAt) || 0;
+  const elapsedDays = schedulerElapsedDays(lastReviewedBefore, now);
+  const states = fsrsStatesForCard(card, now);
+  const selected = states[rating];
+  if (!selected) throw new Error('Réponse de révision inconnue.');
+  const fuzzFactor = randomFuzzFactor();
+  const previousDueAt = Number(card.dueAt) || 0;
+  const previousInterval = Number(card.interval) || 0;
+  const responseMs = Math.max(0, now - (reviewStartedAt || now));
+
+  card.fsrsStability = selected.stability;
+  card.fsrsDifficulty = selected.difficulty;
+  card.memoryModel = FSRS.VERSION;
+  card.schedulerVersion = FSRS.VERSION;
+  card.lastReviewedAt = now;
+  card.totalReviews = (Number(card.totalReviews) || 0) + 1;
+
+  let dueAt;
+  let interval = previousInterval;
+  const learningSteps = schedulerSettings.learningSteps;
+  const relearningSteps = schedulerSettings.relearningSteps;
+  const enterLearning = (delaySeconds, remaining) => {
+    card.schedulerState = stateBefore === 'relearning' || stateBefore === 'review' ? 'relearning' : 'learning';
+    card.learningRemaining = remaining;
+    dueAt = now + delaySeconds * 1000;
+    card.repetitions = 0;
+  };
+
+  if (stateBefore === 'review') {
+    if (rating === 'again') {
+      card.lapses = (Number(card.lapses) || 0) + 1;
+      card.schedulerState = 'relearning';
+      card.learningRemaining = relearningSteps.length;
+      // Anki stores the FSRS Again memory state immediately, but the card first
+      // follows the configured short relearning step; fuzz is applied on graduation.
+      interval = Math.max(1, Math.round(states.again.interval));
+      card.fsrsScheduledDays = interval;
+      dueAt = now + relearningSteps[0] * 1000;
+      card.repetitions = 0;
+    } else {
+      const intervals = reviewIntervalsForStates(card, states, fuzzFactor);
+      interval = intervals[rating];
+      card.schedulerState = 'review';
+      card.learningRemaining = 0;
+      card.repetitions = (Number(card.repetitions) || 0) + 1;
+      card.fsrsScheduledDays = interval;
+      dueAt = schedulerDayStart(now) + interval * DAY;
+    }
+  } else if (stateBefore === 'relearning') {
+    if (rating === 'again') {
+      enterLearning(relearningSteps[0], relearningSteps.length);
+      interval = Math.max(1, Math.round(states.again.interval));
+      card.fsrsScheduledDays = interval;
+    } else if (rating === 'hard') {
+      const delay = relearningSteps.length === 1 ? Math.round(relearningSteps[0] * 1.5) : Math.round(relearningSteps[0]);
+      enterLearning(delay, remainingBefore);
+      card.schedulerState = 'relearning';
+    } else {
+      interval = applyGraduation(card, rating, states, now, fuzzFactor);
+      dueAt = card.dueAt;
+    }
+  } else { // new or learning
+    if (rating === 'again') {
+      enterLearning(learningSteps[0], learningSteps.length);
+      card.schedulerState = 'learning';
+    } else if (rating === 'hard') {
+      const delay = remainingBefore > 1
+        ? Math.round((learningSteps[0] + learningSteps[1]) / 2)
+        : learningSteps[1];
+      enterLearning(delay, remainingBefore);
+      card.schedulerState = 'learning';
+    } else if (rating === 'good' && remainingBefore > 1) {
+      card.schedulerState = 'learning';
+      card.learningRemaining = remainingBefore - 1;
+      dueAt = now + learningSteps[1] * 1000;
+      card.repetitions = 0;
+    } else {
+      interval = applyGraduation(card, rating, states, now, fuzzFactor);
+      dueAt = card.dueAt;
+    }
+  }
+
+  card.interval = interval;
+  card.dueAt = dueAt;
+  return {
+    stateBefore, stateAfter: card.schedulerState, remainingBefore, lastReviewedBefore,
+    remainingAfter: Number(card.learningRemaining) || 0, elapsedDays,
+    memoryBefore, memoryAfter: { stability: card.fsrsStability, difficulty: card.fsrsDifficulty },
+    retrievabilityBefore: selected.retrievability,
+    responseMs, dueBefore: previousDueAt, dueAfter: dueAt,
+    intervalBefore: previousInterval, intervalAfter: interval,
+    fuzzFactor, fsrsStates: states
+  };
 }
 
 async function rateCurrentCard(rating) {
-  const card = allCards.find(item=>item.id===activeReviewCardId);
+  const card = allCards.find(item => item.id === activeReviewCardId);
   if (!card || !reviewOrder.includes(card.id)) return;
-  const now=Date.now();
-  const previous = { stability: Number(card.fsrsStability) || 0, difficulty: Number(card.fsrsDifficulty) || 0, dueAt: Number(card.dueAt) || 0, interval: Number(card.interval) || 0, lastReviewedAt: Number(card.lastReviewedAt) || 0 };
-  const elapsedDays = previous.lastReviewedAt ? Math.max(0, (now - previous.lastReviewedAt) / DAY) : 0;
-  const next=fsrsNextState(card,rating,now);
-  card.fsrsStability=next.stability;
-  card.fsrsDifficulty=next.difficulty;
-  card.memoryModel='FSRS-6';
-  card.lastReviewedAt=now;
-  card.totalReviews=(card.totalReviews||0)+1;
-  if(rating==='again'){
-    card.lapses=(card.lapses||0)+1;
-    card.repetitions=0;
-    card.interval=0;
-    card.dueAt=now+10*60*1000;
-  } else {
-    const intervalDays=(next.stability/FSRS_FACTOR)*(Math.pow(FSRS_TARGET_RETENTION,-1/FSRS_DECAY)-1);
-    const wholeDays=applyIntervalFuzz(intervalDays,card,now);
-    card.interval=wholeDays;
-    card.repetitions=(card.repetitions||0)+1;
-    card.dueAt=now+wholeDays*DAY;
-  }
-  // Compact append-only revlog schema: c=card, t=time, g=grade, e=elapsed
-  // days, iv/du=interval/due before & after, s/d=stability/difficulty,
-  // r=retrievability before answer, st=state, m=model version.
+  const now = Date.now();
+  const event = fsrsSchedulerAnswer(card, rating, now);
   const log = {
     id: uid(), c: card.id, t: now, k: 's',
-    g: ({again:1,hard:2,good:3,easy:4})[rating],
-    e: Number(elapsedDays.toFixed(5)), ms: Math.max(0, now - (reviewStartedAt || now)),
-    late: previous.dueAt ? Number(Math.max(0, (now - previous.dueAt) / DAY).toFixed(5)) : 0,
-    iv0: previous.interval, du0: previous.dueAt,
-    s0: previous.stability, d0: previous.difficulty,
-    s1: Number(next.stability.toFixed(6)), d1: Number(next.difficulty.toFixed(6)),
-    r: Number(next.retrievability.toFixed(6)),
-    du1: card.dueAt, iv1: card.interval,
-    st0: previous.lastReviewedAt ? 'r' : 'n',
-    st1: rating === 'again' ? 'l' : 'r',
-    m: 'FSRS-6'
+    g: ({ again: 1, hard: 2, good: 3, easy: 4 })[rating],
+    e: event.elapsedDays, ms: event.responseMs,
+    late: event.dueBefore ? Number(Math.max(0, (now - event.dueBefore) / DAY).toFixed(5)) : 0,
+    iv0: event.intervalBefore, du0: event.dueBefore,
+    s0: Number(event.memoryBefore.stability.toFixed(7)), d0: Number(event.memoryBefore.difficulty.toFixed(7)),
+    s1: Number(event.memoryAfter.stability.toFixed(7)), d1: Number(event.memoryAfter.difficulty.toFixed(7)),
+    r: event.retrievabilityBefore == null ? null : Number(event.retrievabilityBefore.toFixed(7)),
+    du1: event.dueAfter, iv1: event.intervalAfter,
+    st0: event.stateBefore, st1: event.stateAfter,
+    lr0: event.lastReviewedBefore,
+    step0: event.remainingBefore, step1: event.remainingAfter,
+    fz: Number(event.fuzzFactor.toFixed(8)),
+    dr: schedulerSettings.desiredRetention,
+    m: FSRS.VERSION
   };
   await saveReviewAtomically(card, log);
-  reviewOrder=reviewOrder.filter(id=>id!==card.id);
+  allReviewLogs.push(log);
+  reviewEarlyIds.delete(card.id);
+  reviewOrder = reviewOrder.filter(id => id !== card.id);
+  if (event.stateAfter === 'learning' || event.stateAfter === 'relearning') {
+    reviewOrder.push(card.id);
+    reviewSession.total += 1;
+  }
   reviewStartedCardId = null; reviewStartedAt = 0;
-  reviewSession.reviewed+=1;
-  activeReviewCardId=reviewOrder[0]||null;
-  await refreshData();
-  reviewRevealed=false;
+  reviewSession.reviewed += 1;
+  activeReviewCardId = reviewOrder[0] || null;
+  await refreshData({ refreshLogs: false });
+  reviewRevealed = false;
   renderReview();
-  showToast(rating==='again'?'Carte à revoir dans 10 minutes.':`Prochaine révision : ${dateLabel(card.dueAt)}.`);
+  if (event.stateAfter === 'learning' || event.stateAfter === 'relearning') {
+    showToast(`Étape ${intervalLabel((event.dueAfter - now) / DAY)} · la carte reviendra lorsqu'elle sera échue.`);
+  } else {
+    showToast(`Prochaine révision : ${dateLabel(card.dueAt)}.`);
+  }
 }
 
 function renderLibrary(){
@@ -722,11 +944,13 @@ function renderCreate() {
 }
 
 const SYMBOL_GROUPS = [
-  ['Grecques', [['α','\\alpha'],['β','\\beta'],['γ','\\gamma'],['δ','\\delta'],['ε','\\varepsilon'],['ζ','\\zeta'],['η','\\eta'],['θ','\\theta'],['ι','\\iota'],['κ','\\kappa'],['λ','\\lambda'],['μ','\\mu'],['ν','\\nu'],['ξ','\\xi'],['π','\\pi'],['ρ','\\rho'],['σ','\\sigma'],['τ','\\tau'],['υ','\\upsilon'],['φ','\\varphi'],['χ','\\chi'],['ψ','\\psi'],['ω','\\omega'],['Γ','\\Gamma'],['Δ','\\Delta'],['Θ','\\Theta'],['Λ','\\Lambda'],['Ξ','\\Xi'],['Π','\\Pi'],['Σ','\\Sigma'],['Υ','\\Upsilon'],['Φ','\\Phi'],['Ψ','\\Psi'],['Ω','\\Omega']]],
-  ['Opérateurs et relations', [['∞','\\infty'],['±','\\pm'],['∓','\\mp'],['×','\\times'],['·','\\cdot'],['÷','\\div'],['≤','\\leq'],['≥','\\geq'],['≠','\\neq'],['≈','\\approx'],['≡','\\equiv'],['∝','\\propto'],['⊥','\\perp'],['∥','\\parallel'],['→','\\rightarrow'],['⇒','\\Rightarrow'],['↔','\\leftrightarrow'],['⇔','\\Leftrightarrow'],['∈','\\in'],['∉','\\notin'],['⊂','\\subset'],['⊆','\\subseteq'],['∪','\\cup'],['∩','\\cap'],['∅','\\emptyset'],['∀','\\forall'],['∃','\\exists']]],
-  ['Indices et exposants', [['Indice libre _{ }','_{ }',1],['Exposant libre ^{ }','^{ }',1],['Indice n+1','_{n+1}'],['Indice n−1','_{n-1}'],['Indice 0','_{0}'],['Indice n','_{n}'],['Carré','^{2}'],['Cube','^{3}'],['Puissance −1','^{-1}'],['Puissance −2','^{-2}'],['Puissance −3','^{-3}'],['Puissance n','^{n}'],['Puissance x','^{x}'],['10 puissance −3','10^{-3}'],['e puissance x','e^{x}'],['Racine carrée','\\sqrt{}',1],['Racine cubique','\\sqrt[3]{}',1]]],
-  ['Ensembles et maths expertes', [['N','\\mathbb{N}'],['Z','\\mathbb{Z}'],['Z barre','\\overline{\\mathbb{Z}}'],['Z barre simple','\\bar{Z}'],['Q','\\mathbb{Q}'],['R','\\mathbb{R}'],['C','\\mathbb{C}'],['Z/nZ','\\mathbb{Z}/n\\mathbb{Z}'],['Barre sur expression','\\overline{}',1],['Conjugué','\\bar{}',1],['Vecteur','\\vec{}',1],['Flèche AB','\\overrightarrow{AB}'],['Norme','\\left\\|x\\right\\|'],['Somme','\\sum_{k=0}^{n}'],['Produit','\\prod_{k=1}^{n}'],['Limite','\\lim_{n\\to\\infty}'],['Dérivée','\\frac{d}{dx}'],['Intégrale','\\int_{a}^{b}']]],
-  ['Physique-chimie et unités SI', [['Δ','\\Delta'],['Δt','\\Delta t'],['Δv','\\Delta v'],['Vecteur F','\\vec{F}'],['mètre','\\mathrm{m}'],['seconde','\\mathrm{s}'],['kg','\\mathrm{kg}'],['ampère','\\mathrm{A}'],['kelvin','\\mathrm{K}'],['m·s⁻¹','\\mathrm{m}\\cdot\\mathrm{s}^{-1}'],['m·s⁻²','\\mathrm{m}\\cdot\\mathrm{s}^{-2}'],['kg·m·s⁻²','\\mathrm{kg}\\cdot\\mathrm{m}\\cdot\\mathrm{s}^{-2}'],['mol·L⁻¹','\\mathrm{mol}\\cdot\\mathrm{L}^{-1}'],['J·s','\\mathrm{J}\\cdot\\mathrm{s}'],['N','\\mathrm{N}'],['J','\\mathrm{J}'],['W','\\mathrm{W}'],['Pa','\\mathrm{Pa}'],['mol','\\mathrm{mol}'],['Hz','\\mathrm{Hz}'],['°C','{}^{\\circ}\\mathrm{C}'],['Ω','\\Omega'],['µs','\\mu\\mathrm{s}'],['mL','\\mathrm{mL}'],['L','\\mathrm{L}'],['eV','\\mathrm{eV}']]]
+  ['Lettres grecques', [['α','\\alpha'],['β','\\beta'],['γ','\\gamma'],['δ','\\delta'],['ε','\\varepsilon'],['ζ','\\zeta'],['η','\\eta'],['θ','\\theta'],['ι','\\iota'],['κ','\\kappa'],['λ','\\lambda'],['μ','\\mu'],['ν','\\nu'],['ξ','\\xi'],['π','\\pi'],['ρ','\\rho'],['σ','\\sigma'],['τ','\\tau'],['υ','\\upsilon'],['φ','\\varphi'],['χ','\\chi'],['ψ','\\psi'],['ω','\\omega'],['Γ','\\Gamma'],['Δ','\\Delta'],['Θ','\\Theta'],['Λ','\\Lambda'],['Ξ','\\Xi'],['Π','\\Pi'],['Σ','\\Sigma'],['Υ','\\Upsilon'],['Φ','\\Phi'],['Ψ','\\Psi'],['Ω','\\Omega']]],
+  ['Opérations et relations', [['+','+'],['−','-'],['×','\\times'],['·','\\cdot'],['÷','\\div'],['±','\\pm'],['∓','\\mp'],['=','='],['≠','\\neq'],['≈','\\approx'],['≃','\\simeq'],['≡','\\equiv'],['≤','\\leq'],['≥','\\geq'],['<','<'],['>','>'],['∝','\\propto'],['∞','\\infty'],['→','\\rightarrow'],['⇒','\\Rightarrow'],['↔','\\leftrightarrow'],['⇔','\\Leftrightarrow'],['⊥','\\perp'],['∥','\\parallel'],['∠','\\angle']]],
+  ['Indices et exposants', [['Indice libre _{ }','_{ }',1],['Exposant libre ^{ }','^{ }',1],['Fraction','\\frac{}{}',3],['Indice n+1','_{n+1}'],['Indice n−1','_{n-1}'],['Indice n','_{n}'],['Indice i,j','_{i,j}'],['Indice k=0','_{k=0}'],['Indice n≥1','_{n\\geq 1}'],['Carré','^{2}'],['Cube','^{3}'],['Puissance −1','^{-1}'],['Puissance −2','^{-2}'],['Puissance −3','^{-3}'],['Puissance −4','^{-4}'],['Puissance n','^{n}'],['Puissance x','^{x}'],['Puissance α','^{\\alpha}'],['10⁻³','10^{-3}'],['eˣ','e^{x}'],['Racine carrée','\\sqrt{}',1],['Racine cubique','\\sqrt[3]{}',1]]],
+  ['Ensembles et arithmétique (maths expertes)', [['ℕ','\\mathbb{N}'],['ℤ','\\mathbb{Z}'],['ℤ barre','\\overline{\\mathbb{Z}}'],['Z barre','\\bar{Z}'],['ℚ','\\mathbb{Q}'],['ℝ','\\mathbb{R}'],['ℂ','\\mathbb{C}'],['∅','\\emptyset'],['∈','\\in'],['∉','\\notin'],['⊂','\\subset'],['⊆','\\subseteq'],['∪','\\cup'],['∩','\\cap'],['a | b','a\\mid b'],['a ∤ b','a\\nmid b'],['a ≡ b mod n','a\\equiv b\\pmod{n}'],['ℤ/nℤ','\\mathbb{Z}/n\\mathbb{Z}'],['Z barre indexée','\\overline{\\mathbb{Z}}_{n}',2],['a barre','\\overline{a}',1],['PGCD','\\operatorname{PGCD}(a,b)'],['PPCM','\\operatorname{PPCM}(a,b)'],['Coefficient binomial','\\binom{n}{k}'],['Barre sur expression','\\overline{}',1],['Conjugué','\\bar{}',1],['Accolades','\\left\\{\\right.'],['Pour tout','\\forall'],['Il existe','\\exists']]],
+  ['Suites, fonctions et analyse', [['uₙ','u_{n}'],['uₙ₊₁','u_{n+1}'],['uₙ₋₁','u_{n-1}'],['f′(x)','f\\prime(x)'],['Dérivée','\\frac{d}{dx}',3],['Limite','\\lim_{n\\to\\infty}'],['Somme','\\sum_{k=0}^{n}'],['Produit','\\prod_{k=1}^{n}'],['Intégrale','\\int_{a}^{b}'],['Exp','\\exp(x)'],['ln','\\ln(x)'],['Racine','\\sqrt{x}'],['Valeur absolue','\\lvert x\\rvert'],['Norme','\\left\\|x\\right\\|'],['Vecteur','\\vec{}',1],['Flèche AB','\\overrightarrow{AB}'],['Produit scalaire','\\vec{u}\\cdot\\vec{v}'],['Somme directe','\\oplus'],['Domaine','\\mathcal{D}']]],
+  ['Probabilités et statistiques', [['P(A)','P(A)'],['P(A∩B)','P(A\\cap B)'],['P(A∪B)','P(A\\cup B)'],['Pₐ(B)','P_A(B)'],['A barre','\\overline{A}'],['Espérance','\\mathbb{E}(X)'],['Variance','\\mathbb{V}(X)'],['Écart-type','\\sigma'],['n!','n!'],['Combinaison','\\binom{n}{k}'],['μ','\\mu'],['σ²','\\sigma^{2}']]],
+  ['Physique-chimie et unités SI', [['Δ','\\Delta'],['Δt','\\Delta t'],['Δv','\\Delta v'],['Vecteur F','\\vec{F}'],['m','\\mathrm{m}'],['s','\\mathrm{s}'],['kg','\\mathrm{kg}'],['A','\\mathrm{A}'],['K','\\mathrm{K}'],['mol','\\mathrm{mol}'],['cd','\\mathrm{cd}'],['m·s⁻¹','\\mathrm{m}\\cdot\\mathrm{s}^{-1}'],['m·s⁻²','\\mathrm{m}\\cdot\\mathrm{s}^{-2}'],['m·s⁻³','\\mathrm{m}\\cdot\\mathrm{s}^{-3}'],['kg·m·s⁻²','\\mathrm{kg}\\cdot\\mathrm{m}\\cdot\\mathrm{s}^{-2}'],['kg·m²·s⁻²','\\mathrm{kg}\\cdot\\mathrm{m}^{2}\\cdot\\mathrm{s}^{-2}'],['mol·L⁻¹','\\mathrm{mol}\\cdot\\mathrm{L}^{-1}'],['J·s','\\mathrm{J}\\cdot\\mathrm{s}'],['N','\\mathrm{N}'],['J','\\mathrm{J}'],['W','\\mathrm{W}'],['Pa','\\mathrm{Pa}'],['Hz','\\mathrm{Hz}'],['°C','{}^{\\circ}\\mathrm{C}'],['Ω','\\Omega'],['µs','\\mu\\mathrm{s}'],['mL','\\mathrm{mL}'],['L','\\mathrm{L}'],['eV','\\mathrm{eV}'],['V','\\mathrm{V}'],['C','\\mathrm{C}'],['F','\\mathrm{F}'],['T','\\mathrm{T}'],['W·m⁻²','\\mathrm{W}\\cdot\\mathrm{m}^{-2}'],['J·kg⁻¹','\\mathrm{J}\\cdot\\mathrm{kg}^{-1}'],['V·m⁻¹','\\mathrm{V}\\cdot\\mathrm{m}^{-1}'],['N·m⁻¹','\\mathrm{N}\\cdot\\mathrm{m}^{-1}'],['Ω·m','\\Omega\\cdot\\mathrm{m}'],['kg·m⁻³','\\mathrm{kg}\\cdot\\mathrm{m}^{-3}'],['mol·m⁻³','\\mathrm{mol}\\cdot\\mathrm{m}^{-3}'],['m⁻⁴','\\mathrm{m}^{-4}'],['s⁻³','\\mathrm{s}^{-3}'],['s⁻⁴','\\mathrm{s}^{-4}']]]
 ];
 function symbolPicker(target) {
   return `<div class="symbol-picker"><div class="symbol-picker-head"><span>Insérer un symbole</span><button type="button" class="section-link" data-action="toggle-symbols" data-target="${target}">Afficher / masquer</button></div><div class="symbol-grid" data-symbol-grid="${target}" hidden>${SYMBOL_GROUPS.map(([name,items])=>`<div class="symbol-group"><strong>${name}</strong><div>${items.map(([label,value,cursorBack=0])=>`<button type="button" class="symbol-key" data-action="insert-symbol" data-target="${target}" data-symbol="${esc(value)}" data-cursor-back="${cursorBack}" title="Insérer ${esc(label)}">${esc(label)}</button>`).join('')}</div></div>`).join('')}<p class="inline-note">Pour les formules complexes, écris le LaTeX entre \\( ... \\), par exemple \\(u_{n+1}=u_n+r\\).</p></div></div>`;
@@ -849,7 +1073,9 @@ function bindCreateForm() {
         dueAt: previous?.dueAt ?? Date.now(), interval: previous?.interval || 0,
         easeFactor: previous?.easeFactor || 2.5, repetitions: previous?.repetitions || 0,
         lapses: previous?.lapses || 0, totalReviews: previous?.totalReviews || 0,
-        lastReviewedAt: previous?.lastReviewedAt || null
+        lastReviewedAt: previous?.lastReviewedAt || null,
+        schedulerState: previous?.schedulerState || 'new', learningRemaining: previous?.learningRemaining || 0,
+        schedulerVersion: previous?.schedulerVersion || FSRS.VERSION
       };
       await dbPut('cards', card);
       // Read-after-write verification: only report success once IndexedDB returns this card.
@@ -886,7 +1112,7 @@ function bindCreateForm() {
         await dbPut('cards', { id: uid(), deckId: deck.id, question: item.question.trim(), answer: item.answer.trim(),
           questionMedia: [], answerMedia: [], questionLinks: [], answerLinks: [], tags: item.tags,
           createdAt: Date.now(), dueAt: Date.now(), interval: 0, easeFactor: 2.5, repetitions: 0,
-          lapses: 0, totalReviews: 0, lastReviewedAt: null });
+          lapses: 0, totalReviews: 0, lastReviewedAt: null, schedulerState: 'new', learningRemaining: 0, schedulerVersion: FSRS.VERSION });
       }
       await refreshData(); selectedDeckId = null; view = 'library'; renderLibrary();
       showToast(`${parsed.cards.length} cartes importées dans ${decks.size} chapitres.`);
@@ -916,8 +1142,8 @@ async function renderSettings() {
   const due = getDueCards().length;
   const totalReviews = allCards.reduce((sum, card) => sum + (card.totalReviews || 0), 0);
   const mastered = allCards.filter((card) => (card.interval || 0) >= 21 && (card.repetitions || 0) >= 4).length;
-  const learning = allCards.filter((card) => (card.repetitions || 0) > 0 && !((card.interval || 0) >= 21 && (card.repetitions || 0) >= 4)).length;
-  const newCards = allCards.filter((card) => !(card.repetitions || 0)).length;
+  const learning = allCards.filter((card) => ['learning', 'relearning'].includes(schedulerStateOf(card))).length;
+  const newCards = allCards.filter((card) => schedulerStateOf(card) === 'new').length;
   const todayStart = new Date(); todayStart.setHours(0, 0, 0, 0);
   const reviewedToday = allCards.filter((card) => (card.lastReviewedAt || 0) >= todayStart.getTime()).length;
   const media = allCards.flatMap((card) => [...(card.questionMedia || []), ...(card.answerMedia || [])]);
@@ -942,14 +1168,19 @@ async function renderSettings() {
       <div class="stat-grid"><div class="stat-card"><div class="stat-value">${total}</div><div class="stat-label">Cartes au total</div></div><div class="stat-card"><div class="stat-value">${totalReviews}</div><div class="stat-label">Révisions cumulées</div></div><div class="stat-card"><div class="stat-value">${reviewedToday}</div><div class="stat-label">Révisées aujourd'hui</div></div></div>
       <div class="form-card"><div class="stats-row"><strong>À réviser maintenant</strong><b style="color:var(--blue)">${due}</b></div><div class="stats-row"><span>Nouvelles cartes</span><strong>${newCards}</strong></div><div class="stats-row"><span>En cours d'apprentissage</span><strong>${learning}</strong></div><div class="stats-row" style="border:0"><span>Bien maîtrisées</span><strong style="color:var(--green)">${mastered}</strong></div><div class="progress-track"><div class="progress-fill" style="width:${total ? Math.round(mastered / total * 100) : 0}%"></div></div></div>
     </section>
+    <section class="section settings-section"><div class="section-head"><h2>Planification FSRS</h2><span class="eyebrow">MÉMOIRE</span></div><div class="form-card"><div class="stats-row"><span>Modèle</span><strong>FSRS-6.6.2 · paramètres de référence</strong></div><div class="field"><label for="desired-retention">Rétention recherchée : <strong id="retention-value">${Math.round(schedulerSettings.desiredRetention * 100)} %</strong></label><input id="desired-retention" type="range" min="70" max="97" step="1" value="${Math.round(schedulerSettings.desiredRetention * 100)}"><small>90 % est la valeur de départ recommandée. Une valeur plus élevée entraîne des révisions plus rapprochées.</small></div><div class="field"><label for="ds-retention">Rétention visée le jour du DS : <strong id="ds-retention-value">${Math.round(schedulerSettings.dsRetention * 100)} %</strong></label><input id="ds-retention" type="range" min="75" max="98" step="1" value="${Math.round(schedulerSettings.dsRetention * 100)}"><small>Cible distincte du calendrier FSRS. FLASH cherche à revoir à temps les cartes du programme dont le rappel prévu serait inférieur à ce seuil.</small></div><div class="stats-row"><span>Début du jour de révision</span><strong>${String(schedulerSettings.dayRolloverHour).padStart(2,'0')}:00</strong></div><button class="primary-button" data-action="save-scheduler-config">Enregistrer le réglage</button><p class="inline-note">Les étapes courtes sont alignées sur le fonctionnement Anki : 1 min puis 10 min pour l’apprentissage, et 10 min pour le réapprentissage. Les paramètres sont les valeurs de référence FSRS-6. Le journal complet est conservé localement ; l’optimisation personnelle des poids n’est pas encore intégrée : FLASH utilise les poids de référence, comme une installation Anki neuve sans historique optimisé. La préparation DS utilise une cible distincte sans modifier l’état FSRS normal.</p></div></section>
     <section class="section settings-section"><div class="section-head"><h2>Stockage sur cet iPhone</h2><span class="storage-status ${dbCheck ? 'ok' : 'bad'}">${dbCheck ? 'Vérifié' : 'À vérifier'}</span></div>
       <div class="form-card"><div class="stats-row"><span>Base de données locale</span><strong>${dbCheck ? 'IndexedDB actif' : 'Indisponible'}</strong></div><div class="stats-row"><span>Cartes enregistrées</span><strong>${total}</strong></div><div class="stats-row"><span>Fichiers médias</span><strong>${media.length} · ${formatBytes(mediaBytes)}</strong></div><div class="stats-row"><span>Journal des révisions</span><strong>${allReviewLogs.length} événements</strong></div><div class="stats-row"><span>Stockage navigateur utilisé</span><strong>${browserUsage}</strong></div><div class="stats-row" style="border:0"><span>Protection contre l'éviction</span><strong>${esc(persistedText)}</strong></div>
       <p class="inline-note">Chaque carte est enregistrée dans IndexedDB, le stockage local de Safari pour cette application. Le test ci-dessus écrit une donnée temporaire puis la relit depuis la base locale. Aucune carte ni aucun média n'est envoyé à un serveur. iOS garde toutefois le contrôle du stockage du navigateur : une suppression des données Safari ou du site peut effacer les cartes. Une sauvegarde reste indispensable.</p>
       <div class="form-actions"><button class="secondary-button" data-action="verify-storage">Vérifier le stockage</button></div></div>
     </section>
     <section class="section settings-section"><div class="section-head"><h2>Sauvegardes</h2></div><div class="form-card"><p class="inline-note">La sauvegarde inclut les cartes, leur progression et les fichiers audio, images et vidéos. Conserve le fichier exporté dans l'app Fichiers ou sur un autre support.</p><div class="form-actions" style="margin-top:15px"><button class="primary-button" data-action="export-backup">Exporter ma sauvegarde</button><button class="secondary-button" data-action="import-backup">Importer une sauvegarde</button></div></div></section>
-    <section class="section settings-section"><div class="section-head"><h2>À propos</h2></div><div class="form-card"><div class="stats-row"><span>Version</span><strong>FLASH 6.0</strong></div><div class="stats-row"><span>Algorithme</span><strong>FSRS-6 provisoire · cible 90 % · journal détaillé</strong></div><div class="stats-row"><span>Mode hors ligne</span><strong style="color:var(--green)">Disponible après installation</strong></div><div class="stats-row" style="border:0"><span>Serveur de données</span><strong>Aucun</strong></div></div></section>
+    <section class="section settings-section"><div class="section-head"><h2>À propos</h2></div><div class="form-card"><div class="stats-row"><span>Version</span><strong>FLASH 6.2</strong></div><div class="stats-row"><span>Algorithme</span><strong>FSRS-6.6.2 · transitions Anki · journal détaillé</strong></div><div class="stats-row"><span>Mode hors ligne</span><strong style="color:var(--green)">Disponible après installation</strong></div><div class="stats-row" style="border:0"><span>Serveur de données</span><strong>Aucun</strong></div></div></section>
     <section class="section"><button class="danger-button" data-action="erase-all">Supprimer toutes mes données</button></section>`;
+  const retention = document.getElementById('desired-retention');
+  retention?.addEventListener('input', () => { const output = document.getElementById('retention-value'); if (output) output.textContent = `${retention.value} %`; });
+  const dsRetention = document.getElementById('ds-retention');
+  dsRetention?.addEventListener('input', () => { const output = document.getElementById('ds-retention-value'); if (output) output.textContent = `${dsRetention.value} %`; });
 }
 
 async function exportBackup() {
@@ -963,7 +1194,7 @@ async function exportBackup() {
       }
       cards.push(copy);
     }
-    const backup = { format: 'FLASH_BACKUP', version: 2, exportedAt: new Date().toISOString(), decks: allDecks, cards, reviewLogs: allReviewLogs, examPlans };
+    const backup = { format: 'FLASH_BACKUP', version: 3, exportedAt: new Date().toISOString(), decks: allDecks, cards, reviewLogs: allReviewLogs, examPlans, schedulerSettings };
     const blob = new Blob([JSON.stringify(backup)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
@@ -998,7 +1229,7 @@ function base64ToBlob(base64, type) {
 async function importBackupFile(file) {
   const text = await file.text();
   const backup = JSON.parse(text);
-  if (backup.format !== 'FLASH_BACKUP' || ![1, 2].includes(backup.version) || !Array.isArray(backup.decks) || !Array.isArray(backup.cards)) throw new Error('Ce fichier ne semble pas être une sauvegarde FLASH valide.');
+  if (backup.format !== 'FLASH_BACKUP' || ![1, 2, 3].includes(backup.version) || !Array.isArray(backup.decks) || !Array.isArray(backup.cards)) throw new Error('Ce fichier ne semble pas être une sauvegarde FLASH valide.');
   if (!confirm(`Importer ${backup.cards.length} cartes et ${backup.decks.length} chapitres ? Les éléments portant le même identifiant seront remplacés.`)) return;
   for (const deck of backup.decks) await dbPut('decks', deck);
   for (const source of backup.cards) {
@@ -1006,8 +1237,12 @@ async function importBackupFile(file) {
     for (const key of ['questionMedia', 'answerMedia']) {
       card[key] = await Promise.all((source[key] || []).map(async (media) => ({ id: media.id || uid(), name: media.name, type: media.type, size: media.size, blob: base64ToBlob(media.base64 || '', media.type) })));
     }
+    if (!card.schedulerState) card.schedulerState = schedulerStateOf(card);
+    if (!card.schedulerVersion) card.schedulerVersion = FSRS.VERSION;
+    if (!Number.isFinite(Number(card.learningRemaining))) card.learningRemaining = card.schedulerState === 'relearning' ? 1 : (card.schedulerState === 'learning' ? 2 : 0);
     await dbPut('cards', card);
   }
+  if (backup.schedulerSettings) { schedulerSettings = normalizeSchedulerSettings(backup.schedulerSettings); await dbPut('settings', { key: 'schedulerConfig', value: schedulerSettings }); }
   if (Array.isArray(backup.examPlans)) { examPlans = backup.examPlans; await dbPut('settings', { key: 'examPlans', value: examPlans }); }
   for (const log of (Array.isArray(backup.reviewLogs) ? backup.reviewLogs : [])) {
     if (log?.id && (log?.c || log?.cardId)) { const compact = log.c ? log : { id: log.id, c: log.cardId, t: log.reviewedAt, g: log.grade, e: log.elapsedDays, iv0: log.scheduledDaysBefore, du0: log.dueAtBefore, ms: log.responseTimeMs, late: log.daysLate, s0: log.stabilityBefore, d0: log.difficultyBefore, s1: log.stabilityAfter, d1: log.difficultyAfter, r: log.retrievabilityBefore, du1: log.dueAtAfter, iv1: log.scheduledDaysAfter, st0: log.stateBefore, st1: log.stateAfter, m: log.model }; await dbPut('reviewLogs', compact); }
@@ -1091,6 +1326,7 @@ async function eraseAll() {
   });
   for (const url of objectUrls.values()) URL.revokeObjectURL(url);
   objectUrls.clear();
+  schedulerSettings = normalizeSchedulerSettings(null); examPlans = [];
   await refreshData(); view = 'home'; render(); showToast('Toutes les données ont été effacées.');
 }
 
@@ -1123,16 +1359,17 @@ main.addEventListener('click', async (event) => {
   const action = button.dataset.action;
   try {
     if (action === 'start-review') { window.__flashReviewFilter=null; view='review'; document.querySelectorAll('.nav-item').forEach(b=>b.classList.toggle('active',b.dataset.view==='review')); startSpacedSession(); }
-    else if (action === 'review-setup') { reviewStartedCardId=null;reviewStartedAt=0;reviewMode='spaced';reviewSetup=true;window.__flashReviewFilter=null;reviewRevealed=false;reviewOrder=[];activeReviewCardId=null;view='review';renderReview();document.querySelectorAll('.nav-item').forEach(b=>b.classList.toggle('active',b.dataset.view==='review')); }
+    else if (action === 'review-setup') { reviewEarlyIds.clear();reviewStartedCardId=null;reviewStartedAt=0;reviewMode='spaced';reviewSetup=true;window.__flashReviewFilter=null;reviewRevealed=false;reviewOrder=[];activeReviewCardId=null;view='review';renderReview();document.querySelectorAll('.nav-item').forEach(b=>b.classList.toggle('active',b.dataset.view==='review')); }
     else if(action==='toggle-subject'){const sub=button.dataset.subject;expandedSubjects.has(sub)?expandedSubjects.delete(sub):expandedSubjects.add(sub);renderLibrary();}
     else if(action==='delete-subject'){await deleteSubject(button.dataset.subject);}
-    else if(action==='save-exam'){const date=document.getElementById('exam-date')?.value||'';if(!date)return showToast('Choisis une date pour ce DS.');if(date<localDateInputValue())return showToast('La date du DS doit être aujourd’hui ou dans le futur.');const scopes=collectScopes('exam');const plan={id:uid(),date,title:'Devoir surveillé',scopes};examPlans.push(plan);await dbPut('settings',{key:'examPlans',value:examPlans});showToast('DS ajouté au suivi.');renderReview();}
+    else if(action==='save-exam'){const date=document.getElementById('exam-date')?.value||'';if(!date)return showToast('Choisis une date pour ce DS.');if(date<localDateInputValue())return showToast('La date du DS doit être aujourd’hui ou dans le futur.');const scopes=collectScopes('exam');const title=String(document.getElementById('exam-title')?.value||'').trim().slice(0,60)||'Devoir surveillé';const plan={id:uid(),date,title,scopes,allSubjects:scopes.length===0};examPlans.push(plan);await dbPut('settings',{key:'examPlans',value:examPlans});showToast('DS ajouté au suivi.');renderReview();}
+    else if(action==='save-scheduler-config'){const input=document.getElementById('desired-retention');const dsInput=document.getElementById('ds-retention');schedulerSettings=normalizeSchedulerSettings({...schedulerSettings,desiredRetention:Number(input?.value||90)/100,dsRetention:Number(dsInput?.value||95)/100});await dbPut('settings',{key:'schedulerConfig',value:schedulerSettings});await refreshData();showToast(`Rétention recherchée : ${Math.round(schedulerSettings.desiredRetention*100)} %.`);renderSettings();}
     else if(action==='delete-exam'){examPlans=examPlans.filter(plan=>plan.id!==button.dataset.id);await dbPut('settings',{key:'examPlans',value:examPlans});showToast('DS supprimé.');renderReview();}
-    else if(action==='review-exam'){const plan=examPlans.find(item=>item.id===button.dataset.id);if(!plan)return;const cards=scopeCards(plan.scopes||[]);if(!cards.length)return showToast('Aucune carte dans le programme de ce DS.');window.__flashReviewFilter=null;view='review';document.querySelectorAll('.nav-item').forEach(b=>b.classList.toggle('active',b.dataset.view==='review'));startSpacedSession(cards);}
+    else if(action==='review-exam'){const plan=examPlans.find(item=>item.id===button.dataset.id);if(!plan)return;const cards=scopeCards(plan.scopes||[],Boolean(plan.allSubjects));if(!cards.length)return showToast('Aucune carte dans le programme de ce DS.');window.__flashReviewFilter=null;view='review';document.querySelectorAll('.nav-item').forEach(b=>b.classList.toggle('active',b.dataset.view==='review'));startSpacedSession(cards);}
     else if(action==='start-spaced'||action==='continue-spaced'){startSpacedSession();}
-    else if(action==='start-white'){whiteStartedCardId=null;whiteStartedAt=0;const scope=collectScopes('white');const queue=shuffleCards(scopeCards(scope));if(!queue.length)return showToast('Aucune carte dans ce périmètre.');whiteSession={queue:queue.map(c=>c.id),currentId:queue[0].id,attempted:0,failed:[]};reviewMode='white';reviewSetup=false;reviewRevealed=false;renderReview();}
-    else if(action==='white-fail'){const now=Date.now();await dbPut('reviewLogs',{id:uid(),c:whiteSession.currentId,t:now,g:1,ms:Math.max(0,now-(whiteStartedAt||now)),k:'w',m:'none'});whiteSession.failed.push(whiteSession.currentId);whiteSession.attempted++;whiteStartedCardId=null;whiteStartedAt=0;const id=whiteSession.queue.shift();whiteSession.queue.push(id);whiteSession.currentId=whiteSession.queue[0]||null;reviewRevealed=false;renderWhiteReview();}
-    else if(action==='white-pass'){const now=Date.now();await dbPut('reviewLogs',{id:uid(),c:whiteSession.currentId,t:now,g:3,ms:Math.max(0,now-(whiteStartedAt||now)),k:'w',m:'none'});whiteSession.attempted++;whiteStartedCardId=null;whiteStartedAt=0;whiteSession.queue.shift();whiteSession.currentId=whiteSession.queue[0]||null;reviewRevealed=false;renderWhiteReview();}
+    else if(action==='start-white'){reviewEarlyIds.clear();whiteStartedCardId=null;whiteStartedAt=0;const scope=collectScopes('white');const queue=shuffleCards(scopeCards(scope));if(!queue.length)return showToast('Aucune carte dans ce périmètre.');whiteSession={queue:queue.map(c=>c.id),currentId:queue[0].id,attempted:0,failed:[]};reviewMode='white';reviewSetup=false;reviewRevealed=false;renderReview();}
+    else if(action==='white-fail'){const now=Date.now();const log={id:uid(),c:whiteSession.currentId,t:now,g:1,ms:Math.max(0,now-(whiteStartedAt||now)),k:'w',m:'none'};await dbPut('reviewLogs',log);allReviewLogs.push(log);whiteSession.failed.push(whiteSession.currentId);whiteSession.attempted++;whiteStartedCardId=null;whiteStartedAt=0;const id=whiteSession.queue.shift();whiteSession.queue.push(id);whiteSession.currentId=whiteSession.queue[0]||null;reviewRevealed=false;renderWhiteReview();}
+    else if(action==='white-pass'){const now=Date.now();const log={id:uid(),c:whiteSession.currentId,t:now,g:3,ms:Math.max(0,now-(whiteStartedAt||now)),k:'w',m:'none'};await dbPut('reviewLogs',log);allReviewLogs.push(log);whiteSession.attempted++;whiteStartedCardId=null;whiteStartedAt=0;whiteSession.queue.shift();whiteSession.currentId=whiteSession.queue[0]||null;reviewRevealed=false;renderWhiteReview();}
     else if (action === 'reveal') { reviewRevealed = true; renderReview(); }
     else if (action === 'rate') { await rateCurrentCard(button.dataset.rating); }
     else if (action === 'create-mode') { createMode = button.dataset.mode; editingCardId = null; renderCreate(); }
@@ -1177,17 +1414,22 @@ function updateConnectionState() {
 }
 window.addEventListener('online', updateConnectionState);
 window.addEventListener('offline', updateConnectionState);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && view === 'review' && !reviewSetup && reviewMode === 'spaced') renderReview(); });
 
 async function init() {
   try {
+    const savedScheduler = await dbGet('settings', 'schedulerConfig');
+    schedulerSettings = normalizeSchedulerSettings(savedScheduler?.value);
     await refreshData();
     const savedPlans = await dbGet('settings', 'examPlans');
-    if (Array.isArray(savedPlans?.value)) examPlans = savedPlans.value;
-    else { const legacy = await dbGet('settings', 'examPlan'); examPlans = normalizeLegacyExam(legacy?.value); if (examPlans.length) await dbPut('settings',{key:'examPlans',value:examPlans}); }
+    if (Array.isArray(savedPlans?.value)) {
+      examPlans = savedPlans.value.map(plan => ({ ...plan, allSubjects: typeof plan.allSubjects === 'boolean' ? plan.allSubjects : !(Array.isArray(plan.scopes) && plan.scopes.length) }));
+      if (examPlans.some((plan, index) => plan.allSubjects !== savedPlans.value[index]?.allSubjects)) await dbPut('settings', { key: 'examPlans', value: examPlans });
+    } else { const legacy = await dbGet('settings', 'examPlan'); examPlans = normalizeLegacyExam(legacy?.value); if (examPlans.length) await dbPut('settings',{key:'examPlans',value:examPlans}); }
     updateConnectionState();
     render();
     if ('serviceWorker' in navigator && location.protocol === 'https:') {
-      navigator.serviceWorker.register('./sw.js').catch((error) => console.warn('Service worker non enregistré :', error));
+      navigator.serviceWorker.register('./sw.js?v=6.2.0', { updateViaCache: 'none' }).catch((error) => console.warn('Service worker non enregistré :', error));
     }
     if (navigator.storage?.persist) {
       try { storagePersisted = await navigator.storage.persist(); } catch { storagePersisted = false; }

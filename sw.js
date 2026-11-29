@@ -1,9 +1,10 @@
-const CACHE_NAME = 'flash-pwa-v6.0.0';
+const CACHE_NAME = 'flash-pwa-v6.2.0';
 const APP_FILES = [
   './',
   './index.html',
-  './styles.css',
-  './app.js',
+  './styles.css?v=6.2.0',
+  './app.js?v=6.2.0',
+  './fsrs6.js?v=6.2.0',
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png',

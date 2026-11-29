@@ -1,44 +1,71 @@
-# FLASH 6.0 — chantier de consolidation
+# FLASH 6.2.0
 
-Application de flashcards PWA locale, installable sur iPhone depuis Safari et déployable gratuitement sur GitHub Pages.
+FLASH est une PWA de flashcards en français, installable depuis Safari sur iPhone et publiable gratuitement sur GitHub Pages. Les cartes, médias, réglages, programmes de DS et journaux sont conservés dans IndexedDB sur l'appareil. Aucun backend, compte externe ou API de données n'est requis.
 
-## Fonctionnalités conservées depuis FLASH 5
+## Fonctionnalités
 
-- Accueil avec la grande carte « Pile du moment » qui lance directement la révision.
-- Bibliothèque hiérarchique Matière → Chapitre → cartes.
-- Création manuelle en chaîne et import texte multi-matières / multi-chapitres.
-- Cartes avec texte, liens, images, audio et vidéo stockés localement.
-- Gestion de plusieurs DS, sélection multi-matières / multi-chapitres, révision de tout le programme et révision blanche.
-- Révisions sans plafond quotidien et sans limite de taille de session.
-- Statistiques dans Paramètres, sauvegarde/restauration JSON et mode hors ligne.
-- Prompt IA pour traiter un cours complet ou une partie ciblée, générer synthèses, propriétés, méthodes et exercices corrigés.
+- Accueil avec la grande carte « Pile du moment », qui lance directement une session.
+- Navigation Accueil / Réviser / Bibliothèque avec barre inférieure Liquid Glass.
+- Bibliothèque Matière → Chapitre → Cartes, avec suppression d'un chapitre ou d'une matière.
+- Création manuelle en chaîne, import texte multi-matières/chapitres et prompt Lilia.
+- Cartes contenant texte, liens, images, audio et vidéo locaux.
+- Aucune limite quotidienne ni limite de session.
+- Scheduler basé sur les équations FSRS-6 (référence Anki `fsrs` 6.6.2), états new/learning/review/relearning, étapes courtes, dispersion des intervalles et journal détaillé.
+- Plusieurs programmes de DS, sélections multi-matières/chapitres, cible de rétention propre au DS et « Réviser tout ».
+- Révision blanche : échecs en fin de file, réussite = carte validée, sans modifier FSRS.
+- Clavier mathématiques/physique avec indices, exposants, ensembles, vecteurs, opérateurs et unités SI.
+- Statistiques, réglages de rétention, sauvegarde/restauration dans Paramètres.
+- Service Worker et cache hors ligne.
 
-## Changements de cette étape V6
+## Modèle FSRS : transparence
 
-- Ajout d'un journal de révision append-only dans IndexedDB, avec index par carte et date. Chaque réponse enregistre la note, l'heure, le temps écoulé, les états avant/après, la probabilité de rappel estimée, l'intervalle et le modèle utilisé. Les champs du journal sont compacts (`c`, `t`, `g`, `e`, `s0`, `d0`, etc.). L'écriture du journal et de l'état de la carte se fait dans une même transaction IndexedDB.
-- Le journal est inclus dans les nouvelles sauvegardes JSON. L'import reste compatible avec les sauvegardes V1 et V2.
-- Suppression d'une matière entière depuis la bibliothèque et suppression d'un chapitre depuis sa page de détail, avec leurs cartes, médias et historique ; la suppression d'une carte conserve aussi sa cohérence avec le journal.
-- Clavier scientifique élargi : alphabet grec, opérateurs, ensembles, notations de maths expertes, indices/exposants éditables, racines, vecteurs, sommes, limites, intégrales et unités SI avec produits et puissances négatives.
-- Le clavier insère les notations LaTeX structurées, pas seulement des glyphes Unicode en indice/exposant. Les champs de saisie acceptent ainsi la même syntaxe que celle demandée au générateur IA.
-- Correction du zoom automatique Safari iOS : les champs de saisie passent à 16 px minimum sur petit écran.
-- Recentrage vertical des textes et actions dans les lignes de suivi des DS.
-- Version du cache Service Worker portée à 6.0.0.
+`fsrs6.js` est un port JavaScript du modèle FSRS-6 et des équations du crate Rust `fsrs` 6.6.2 utilisé par Anki. Il utilise les 21 poids de référence. Le flux principal des états Anki (New/Learning/Review/Relearning) et les étapes habituelles est implémenté dans `app.js`.
 
-## Point algorithmique — transparence indispensable
+Ce n'est pas un clone complet du scheduler Anki dans toutes ses fonctions avancées ni une égalité bit à bit avec la version Rust. Le moteur utilise la précision `Number` de JavaScript. L'optimiseur personnalisé FSRS n'est pas inclus : les poids restent ceux de référence, et le journal détaillé permet de collecter l'historique pour un éventuel entraînement local ultérieur.
 
-Cette étape ajoute le journal nécessaire à une future reproduction fidèle du planificateur Anki, mais **le moteur de planification de la V5 n'a pas encore été remplacé par le moteur complet d'Anki**. Les formules FSRS-6 principales restent présentes avec les poids de référence et une rétention cible de 90 %, mais le moteur actuel conserve encore son fuzz simplifié, ses états d'apprentissage/réapprentissage simplifiés et l'absence d'optimiseur personnel. Il ne faut donc pas présenter cette version comme une équivalence complète à Anki.
+La préparation DS est une extension FLASH séparée : elle estime la rétention à la date du DS, puis avance les cartes qui risquent de passer sous la cible. Elle ne modifie pas la stabilité/difficulté ni l'échéance FSRS normale. Le bouton « Réviser tout » d’un DS peut présenter une fois les cartes du programme même si leur échéance normale est plus tardive ; après réponse, les étapes courtes de réapprentissage restent appliquées.
 
-La référence Anki vérifiée dans son dépôt utilise la bibliothèque Rust `fsrs` version `6.6.2` et les constantes FSRS-6. Le code Anki distingue notamment les états New, Learning, Review et Relearning ; les étapes d'apprentissage et de réapprentissage restent des politiques de planification à respecter en plus des équations de mémoire. La bibliothèque `ts-fsrs` v6.0.1 est une autre option maintenue, mais son planificateur par défaut utilise FSRS-7 : il ne doit pas être choisi par défaut si l'objectif est de reproduire précisément le modèle FSRS-6 utilisé par Anki.
+## Données locales et mise à niveau
 
-Pour finaliser l'équivalence Anki, il reste à intégrer ou porter et tester la version de référence `fsrs` 6.6.2 : transitions exactes des états, gestion des étapes, calculs et arrondis, fuzz/seed, historique compatible avec le calcul mémoire, et tests de comparaison sur des cas de référence. L'optimisation personnelle devra être locale et ne pourra être activée qu'après collecte suffisante d'un historique fiable. Les DS doivent rester une couche séparée qui modifie l'ordre de présentation ou crée des séances de préparation, jamais les états FSRS eux-mêmes.
+- Base : `flash-local-v5`, version IndexedDB 3. Elle préserve les anciens magasins de cartes, matières/chapitres et paramètres, et ajoute `reviewLogs`.
+- Les nouvelles révisions sont historisées avec des champs courts et indexés.
+- Une sauvegarde JSON inclut cartes, médias, historique, plans DS et réglages.
+- L'historique détaillé ne peut commencer qu'au moment du déploiement V6 ; les compteurs V5 ne contenaient pas les réponses anciennes.
 
-## Stockage et compatibilité
+**Avant la première mise à jour :** exporter une sauvegarde depuis Paramètres et conserver le fichier dans Fichiers ou sur le PC.
 
-- Base IndexedDB conservée sous le nom `flash-local-v5`, montée au schéma 2 pour ajouter `reviewLogs` sans effacer les cartes existantes.
-- Aucun serveur de données ni API distante.
-- Les médias restent des Blob dans IndexedDB.
-- Les anciennes sauvegardes FLASH V1 restent importables ; les nouvelles sauvegardes incluent le journal.
+## Fichiers à publier
 
-## Déploiement
+Publier à la racine du dépôt GitHub Pages tous les éléments de l'archive :
 
-Publier tous les fichiers de ce dossier à la racine du dépôt GitHub Pages. Conserver `index.html`, `app.js`, `styles.css`, `sw.js`, `manifest.webmanifest` et `icons/` au même niveau.
+- `index.html`
+- `app.js`
+- `fsrs6.js`
+- `styles.css`
+- `sw.js`
+- `manifest.webmanifest`
+- `icons/`
+
+Les dossiers `tests/` et les documents Markdown peuvent être conservés dans le dépôt ; ils ne sont pas nécessaires au fonctionnement de l'application.
+
+## Tests locaux
+
+Avec Node.js 22 ou version récente :
+
+```bash
+node --check app.js
+node --check fsrs6.js
+node --check sw.js
+node --test tests/*.test.cjs
+```
+
+Les tests ciblent les équations FSRS-6, les bornes fuzz, les transitions principales, les règles DS, les notations mathématiques et le parseur d'import FLASH.
+
+## Limites connues
+
+- Pas d'optimiseur personnel FSRS.
+- Pas de clone intégral des fonctions périphériques avancées d'Anki.
+- Le rendu LaTeX utilise un parseur MathML local limité ; pas tous les environnements/macros LaTeX.
+- Safari sur iPhone doit encore être testé physiquement pour la migration IndexedDB, le tactile, la sauvegarde et le cache PWA.
+
+Voir `RAPPORT-AUDIT-V6.md`, `GUIDE-INSTALLATION.md` et `FORMAT-FLASH.md`.

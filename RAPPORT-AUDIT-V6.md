@@ -1,91 +1,149 @@
-# Rapport d'audit — FLASH 6.0, étape de consolidation
+# Rapport final d'audit — FLASH 6.2.0
 
-Date : 29 novembre 2026
+Date : 29 novembre 2026  
+Périmètre : conservation de la V5, planification FSRS-6, préparation aux DS, bibliothèque, saisie scientifique, interface mobile et PWA.
 
-## 1. Exigences historiques à conserver
+## 1. Cahier des charges historique repris
 
-| Exigence | Situation constatée dans la V5 | Situation dans cette étape V6 |
-|---|---|---|
-| Interface sombre, sobre, bleue/noire | Présente | Conservée ; retouches ciblées seulement |
-| Accueil « Pile du moment » qui lance directement la révision | Présent | Conservé |
-| Matière → Chapitre → Cartes | Présent | Conservé |
-| Création manuelle en chaîne | Présente | Conservée |
-| Import de cartes multi-matières / chapitres | Présent | Conservé ; prompt et format scientifique précisés |
-| Photos, audio, vidéo et liens | Présents, médias en Blob IndexedDB | Conservés |
-| Pas de limite quotidienne ni de session | Présent | Conservé ; aucune limite ajoutée |
-| Plusieurs DS et sélections multi-matières / chapitres | Présents | Conservés |
-| Révision complète d'un programme de DS | Présente via « Réviser tout » | Conservée |
-| Révisions blanches avec échecs en fin de file | Présentes | Conservées ; tentatives désormais journalisées séparément |
-| Statistiques dans Paramètres | Présentes | Conservées, compteur du journal ajouté |
-| Export / import de sauvegarde | Présents | Conservés ; format V2 avec journal et import V1 toujours accepté |
-| PWA hors ligne / GitHub Pages | Présents | Conservés ; version du cache augmentée |
+| Demande | État dans FLASH 6.2.0 |
+|---|---|
+| Interface sombre, sobre, bleu/noir, moderne | Conservée et harmonisée ; typographie, espacements, cartes et boutons repris. |
+| « Pile du moment » sur l'accueil | Présente ; la grande carte lance directement la révision. |
+| Navigation Accueil / Réviser / Bibliothèque | Conservée dans une barre flottante translucide. |
+| Bibliothèque Matière → Chapitre → Cartes | Conservée. |
+| Création manuelle en chaîne | Conservée : le formulaire reste disponible après l'enregistrement. |
+| Import de cartes multi-matières / chapitres | Conservé ; format et consignes IA précisés. |
+| Texte, liens, photos, audio et vidéo | Conservés ; fichiers médias enregistrés comme Blobs dans IndexedDB. |
+| Aucune limite quotidienne ou de session | Conservée. Les cartes dues restent accessibles ; les étapes courtes peuvent être attendues dans la session. |
+| Plusieurs DS et sélections multiples | Conservés : une matière entière ou des chapitres particuliers, avec plusieurs DS simultanés. |
+| Révision d'un programme de DS | Conservée, sans modifier l'état mémoire des cartes. |
+| Révision blanche | Conservée : les échecs reviennent à la fin ; les réussites sortent de la file ; le calendrier FSRS n'est pas modifié. |
+| Statistiques dans Paramètres | Conservées ; comptage du journal ajouté. |
+| Sauvegarde / restauration | Conservée ; les nouvelles sauvegardes incluent historique, paramètres et programmes DS. |
+| Fonctionnement local et PWA hors ligne | Conservé ; aucun serveur de données ni API distante ajoutée. |
+| Suppression de cartes, chapitres et matières | Disponible ; suppression en cascade des cartes, médias et journaux associés. |
+| Saisie scientifique étendue | Clavier enrichi et prompt IA aligné sur la syntaxe LaTeX structurée. |
+| Prévention du zoom automatique iPhone | Champs éditables à 16 px minimum sur les interfaces tactiles/étroites ; zoom général conservé. |
 
-## 2. Modifications réellement effectuées
+## 2. Moteur de répétition espacée
 
-### Journal des révisions
+### Modèle mémoire
 
-- Nouveau store IndexedDB `reviewLogs`, avec index sur l'identifiant de carte et l'heure.
-- Schéma compact : `c` carte, `t` horodatage, `g` note 1–4, `e` temps écoulé en jours, `ms` durée de réponse, `late` retard, `s0/d0` état mémoire avant, `s1/d1` état après, `r` rappel estimé, `iv0/iv1` intervalles, `du0/du1` échéances, `st0/st1` états, `m` version de modèle, `k` type d'événement.
-- `k='s'` désigne une révision espacée ; `k='w'` désigne une tentative de révision blanche. Les tentatives blanches ne doivent pas être utilisées pour entraîner FSRS.
-- Écriture de la carte et de son événement de révision espacée dans une seule transaction IndexedDB.
-- Le journal est exporté avec les cartes, les médias, les plans de DS et le journal. L'import convertit aussi les anciens journaux à champs longs vers le schéma compact.
-- Le journal ne peut commencer qu'au déploiement de cette V6 : les compteurs agrégés V5 ne permettent pas de reconstituer des réponses historiques qui n'ont jamais été enregistrées.
+FLASH utilise un port JavaScript navigateur des équations du modèle FSRS-6 correspondant à la référence `fsrs` 6.6.2 utilisée par Anki : 21 poids par défaut, courbe de rappel, stabilité, difficulté, initialisation, mise à jour après oubli, mise à jour après réussite et mise à jour à intervalle nul (révision le même jour). La version du modèle est stockée sur les cartes et événements.
 
-### Bibliothèque
+État mémoire par carte :
+- **Stability (S)** : durée caractéristique de résistance à l'oubli.
+- **Difficulty (D)** : difficulté estimée de la carte.
+- **Retrievability (R)** : probabilité estimée de rappel après un temps écoulé.
 
-- Suppression d'une matière entière, avec confirmation explicite, et suppression de tous ses chapitres, cartes, médias et événements de journal.
-- Suppression d'un chapitre est désormais accessible depuis sa page de détail ; suppression d'une carte continue de fonctionner. Leur historique associé est également supprimé pour éviter les orphelins.
-- Les plans de DS sont nettoyés lorsqu'une matière entière est supprimée.
+La fonction de rappel est évaluée depuis S et le temps écoulé. La cible de rétention FSRS normale est réglable dans Paramètres (70 à 97 %, valeur initiale 90 %). Les calculs JavaScript utilisent la précision numérique `Number` (double précision), contrairement à une exécution Rust interne pouvant utiliser `f32` dans certaines opérations : il ne faut donc pas promettre une égalité bit à bit des flottants.
 
-### Mathématiques et physique
+### États de planification
 
-- Clavier élargi : alphabet grec étendu, relations, opérateurs, ensembles, notation de barre/conjugué, vecteurs, normes, suites, sommes, produits, limites, dérivées, intégrales, racines et unités SI.
-- Les indices et exposants sont insérés sous forme LaTeX éditable (`_{...}`, `^{...}`), avec curseur replacé dans les accolades pour compléter la notation.
-- Les unités peuvent être saisies avec `\\mathrm{...}\\cdot\\mathrm{...}^{-1/-2/...}`.
-- Le prompt IA exige désormais la même syntaxe structurée que le clavier manuel, afin que l'IA ne remplace pas les notations par des caractères Unicode d'exposant/indice difficiles à modifier.
-- Le parseur MathML reste un parseur local léger, pas un moteur LaTeX intégral. Les notations complexes de type `aligned`, `cases` ou macros personnalisées restent hors garantie.
+Le planificateur gère séparément les états :
+- `new` : carte jamais apprise ;
+- `learning` : étapes initiales courtes ;
+- `review` : carte entrée dans le calendrier à long terme ;
+- `relearning` : réapprentissage après un oubli.
 
-### iPhone et interface
+Les étapes par défaut sont alignées sur les valeurs Anki courantes visées dans ce port : apprentissage `1 min, 10 min`, réapprentissage `10 min`. `Encore`, `Difficile`, `Bien`, `Facile` mettent à jour l'état mémoire et l'état de planification. Une carte à réapprendre revient à la fin de la file ; si toutes les autres sont traitées, FLASH affiche l'heure de retour et actualise la session quand l'étape arrive à échéance.
 
-- Les champs de formulaire et la recherche passent à 16 px minimum sur petit écran. C'est le correctif CSS standard pour éviter le zoom automatique de Safari iOS lorsqu'un champ a une police inférieure à 16 px.
-- Les lignes de suivi des DS utilisent un alignement vertical centré et une disposition plus stable.
-- Le zoom global de la page n'est pas désactivé : l'utilisateur garde la possibilité de zoomer manuellement.
+Le calcul de fuzz et ses bornes suivent les règles de dispersion des intervalles d'Anki portées depuis la référence Rust. Les bornes de référence de `fuzz.rs` (2,5 ; 7 ; 17 ; 37 jours) sont couvertes par des tests. La même valeur aléatoire est conservée dans le journal pour rendre le résultat d'une réponse explicable/reproductible.
 
-## 3. Ce qui n'est pas encore équivalent à Anki
+### Limites explicites de la compatibilité Anki
 
-Cette étape **n'a pas encore remplacé le scheduler V5**. Les formules FSRS-6 et poids de référence sont présents, et le journal permet de commencer à collecter des événements, mais les écarts suivants restent à traiter avant de parler de parité :
+Cette version reprend le **modèle FSRS-6 et le flux principal de planification**, mais ne constitue pas un clone intégral de toute l'application Anki ni de toutes ses politiques périphériques. En particulier :
+- le noyau FSRS est porté en JavaScript à partir de la référence, et non exécuté dans le binaire Rust original ;
+- les principales étapes d'apprentissage et de réapprentissage sont implémentées, mais certains cas avancés du scheduler complet (par exemple toutes les politiques de paquets filtrés, suspension automatique des cartes difficiles, restauration d'anciennes versions de scheduler et particularités de fuseau horaire) ne sont pas revendiqués comme identiques ;
+- l'optimiseur personnel FSRS n'est pas intégré. FLASH utilise les poids de référence, comme un profil neuf non optimisé. Les journaux sont conservés pour une éventuelle optimisation future après collecte de données suffisantes ;
+- il n'existe pas encore de test différentiel exhaustif de chaque transition contre le binaire Rust Anki.
 
-1. Intégrer/porter la bibliothèque de référence `fsrs` 6.6.2 utilisée par Anki, plutôt que conserver une implémentation maison.
-2. Reproduire les transitions et structures d'état `New`, `Learning`, `Review`, `Relearning`.
-3. Reproduire les règles des étapes d'apprentissage et de réapprentissage et le mode de planification à court terme.
-4. Reproduire le calcul exact des intervalles, contraintes d'ordre des quatre notes, arrondis, maximum d'intervalle et fuzz/seed d'Anki.
-5. Faire des tests différentiels : pour des états et historiques identiques, les aperçus Again/Hard/Good/Easy doivent correspondre à ceux du moteur de référence.
-6. Ajouter l'optimiseur FSRS local seulement après collecte d'un volume suffisant de journaux espacés fiables. Les tentatives blanches doivent être exclues de l'entraînement.
+Ne pas confondre « équations FSRS-6 portées » et « équivalence complète de toutes les fonctions du scheduler Anki ».
 
-## 4. Amélioration DS pour dépasser une simple copie d'Anki
+## 3. Journal compact des révisions
 
-Le moteur FSRS doit rester le modèle de mémoire. La préparation des DS doit être une couche séparée et ne jamais falsifier stabilité, difficulté, probabilité de rappel ou échéance FSRS.
+Un magasin IndexedDB `reviewLogs` a été ajouté. Chaque réponse FSRS est conservée séparément de la carte, avec des clés courtes pour limiter le volume :
 
-La prochaine conception recommandée :
+| Clé | Signification |
+|---|---|
+| `c`, `t`, `k` | Identifiant carte, horodatage, type (`s` espacée / `w` révision blanche) |
+| `g`, `e`, `ms`, `late` | Note 1–4, jours écoulés, durée de réponse, retard |
+| `s0`, `d0`, `s1`, `d1`, `r` | Stabilité/difficulté avant et après, rappel estimé |
+| `iv0`, `iv1`, `du0`, `du1` | Intervalles et échéances avant/après |
+| `st0`, `st1`, `step0`, `step1` | États et étape d'apprentissage avant/après |
+| `lr0`, `fz`, `dr`, `m` | Date de révision précédente, facteur fuzz, cible de rétention, version modèle |
 
-- Pour chaque DS, calculer la probabilité de rappel estimée à la date du DS pour chaque carte du périmètre.
-- Prioriser les cartes dont la probabilité de rappel prévue à cette date passe sous la rétention cible, en tenant compte des erreurs et de la difficulté.
-- Construire une trajectoire de préparation à rebours depuis la date du DS, en répartissant les rappels sur les jours disponibles et en évitant les répétitions inutiles le même jour.
-- Gérer plusieurs DS simultanément : une carte appartenant à plusieurs programmes ne doit pas être dupliquée dans une session, mais doit tenir compte de la date la plus proche et de la demande de rétention la plus exigeante.
-- Garder « Réviser tout » comme voie sans quota, et ne jamais imposer de plafond journalier.
-- Afficher séparément le calendrier FSRS normal et la préparation DS afin que l'utilisateur comprenne pourquoi une carte est proposée en avance.
+L'état de la carte et son événement de révision espacée sont écrits dans une seule transaction IndexedDB. Les tentatives de révision blanche sont identifiées `k='w'` et exclues de tout apprentissage futur des paramètres FSRS. Les nouvelles sauvegardes exportent le journal. Les anciens compteurs agrégés V5 ne permettent pas de reconstituer le détail des réponses passées : le journal commence à la V6.
 
-La V5 utilise encore une quantité quotidienne simplifiée (`ceil(cartes du périmètre / jours restants)`). Ce calcul devra être remplacé par la prévision de rappel à la date de l'évaluation.
+## 4. Préparation spécifique aux DS
 
-## 5. Contrôles effectués sur cette étape
+La préparation DS est une **couche indépendante** du moteur mémoire : elle ne modifie ni S, ni D, ni le `dueAt` FSRS normal.
 
-- `node --check app.js` : réussi.
-- Analyse syntaxique HTML de `index.html` : réussie.
-- Validation JSON de `manifest.webmanifest` : réussie.
-- Tests ciblés du parseur MathML : indices `u_{n+1}`, puissances `10^{-3}`, ensemble barré `\\overline{\\mathbb{Z}}`, unité `\\mathrm{m}\\cdot\\mathrm{s}^{-2}`, racine cubique `\\sqrt[3]{x}` : réussis.
-- Test de navigateur complet et test réel sur iPhone/Safari : non réalisés. Le lancement Chromium dans cet environnement n'a pas fourni un rendu exploitable ; il ne faut donc pas prétendre avoir validé le comportement tactile sur l'iPhone.
-- Migration IndexedDB réelle, transaction de journal et sauvegarde/restauration complète : pas encore testées sur un navigateur réel. Les contrôles effectués sont statiques et ciblés.
+Pour chaque DS futur et chaque carte du périmètre :
+1. FLASH estime R à la date du DS avec la stabilité FSRS actuelle.
+2. Compare cette estimation à la cible DS réglable (75 à 98 %, valeur initiale 95 %).
+3. Si la rétention prévue est inférieure à la cible, calcule le prochain instant où la révision devrait intervenir pour atteindre cette cible.
+4. Rend la carte disponible à cette échéance, au plus tard la veille du DS. Le bouton « Réviser tout » d’un DS peut aussi présenter immédiatement chaque carte future de son périmètre une première fois ; son échéance FSRS stockée n’est pas changée avant la réponse, et les éventuelles étapes courtes restent respectées ensuite.
+5. Priorise les échéances les plus proches ; les cartes dues naturellement restent également dans la pile.
 
-## 6. Conclusion de l'audit
+Aucun `ceil(cartes/jours)` ni quota journalier n'est utilisé. Un même contenu appartenant à plusieurs DS n'est pas dupliqué dans une session normale. Les cartes nouvelles/en apprentissage restent disponibles selon leurs propres étapes courtes. L'option « Réviser tout » permet de lancer tout le périmètre du DS.
 
-Les fonctions historiques sont préservées dans le code de cette étape, les améliorations de saisie scientifique, suppression de matières, zoom iOS et journal sont ajoutées. **La demande centrale d'un scheduler identique à Anki n'est pas encore terminée** : cette archive est un point de contrôle de développement, pas une livraison finale à installer comme version de production. La V5 reste la référence stable tant que l'intégration et les tests différentiels du moteur FSRS 6.6.2 ne sont pas achevés.
+Cette stratégie est une extension pédagogique propre à FLASH, pas une fonction native du scheduler Anki.
+
+## 5. Bibliothèque, données et compatibilité
+
+- La base reste `flash-local-v5`, version IndexedDB portée à 3 pour ajouter `reviewLogs` et préserver les magasins historiques `cards`, `decks`, `settings`.
+- Les cartes et médias déjà présents sur la même origine GitHub Pages sont conservés pendant la mise à niveau normale.
+- La suppression d'un chapitre ou d'une matière supprime aussi les cartes, leurs Blobs médias et leurs journaux ; les scopes DS correspondants sont nettoyés sans transformer un périmètre devenu vide en « toutes les matières ».
+- Les sauvegardes JSON version 3 incluent cartes, médias, chapitres, logs, plans DS et paramètres du scheduler ; les versions 1, 2 et 3 sont acceptées à l'import.
+- Les cartes et fichiers n'envoient aucune donnée à un serveur. Le service worker met en cache les fichiers de l'application.
+
+## 6. Écriture mathématique et physique
+
+Le clavier propose notamment lettres grecques, relations, opérateurs, ensembles, indices/exposants éditables, fractions, racines, vecteurs, normes, sommes, produits, limites, dérivées, intégrales, probabilités/statistiques et unités SI. Exemples :
+
+- `\\overline{\\mathbb{Z}}`, `\\mathbb{Z}/n\\mathbb{Z}`, `\\bar{Z}_{n}` ;
+- `u_{n+1}`, `10^{-3}`, `x_{i,j}^{n+1}` ;
+- `\\mathrm{m}\\cdot\\mathrm{s}^{-1}`, `\\mathrm{kg}\\cdot\\mathrm{m}\\cdot\\mathrm{s}^{-2}`, `\\mathrm{mol}\\cdot\\mathrm{m}^{-3}`.
+
+Les touches d'insertion structurée laissent le curseur à l'intérieur des accolades pour compléter la notation. Le prompt Lilia demande de produire la même syntaxe LaTeX structurée.
+
+**Limite de rendu :** le convertisseur MathML est un parseur local léger, pas une implémentation complète de LaTeX. Les environnements complexes (`aligned`, `cases`, macros propres à un cours, tableaux mathématiques) ne sont pas garantis. Pour des expressions usuelles de Terminale, indices, exposants, fractions, racines, ensembles, vecteurs et unités, les tests ciblés passent.
+
+## 7. Interface et ergonomie
+
+- Barre de navigation inférieure flottante, capsule translucide avec flou, saturation, bord lumineux et ombre discrète.
+- Barre supérieure et bouton Paramètres traités comme éléments fonctionnels à effet verre.
+- La grande carte interactive « Pile du moment » reçoit un reflet et une translucidité légère ; les surfaces de contenu (flashcards, formulaires, texte de cours) restent plus opaques pour préserver le contraste.
+- Typographie organisée autour d'une échelle cohérente, largeurs de lecture limitées et espacements réguliers.
+- Cibles tactiles principales d'au moins 44–46 px.
+- Champs éditables à 16 px minimum sur écrans étroits et appareils tactiles pour prévenir le zoom automatique de Safari iOS ; la possibilité de zoomer la page reste active.
+- Repli sans transparence et réduction des animations selon les préférences d'accessibilité du système.
+
+## 8. Vérifications réellement exécutées
+
+| Contrôle | Résultat |
+|---|---|
+| `node --check app.js` | Réussi |
+| `node --check fsrs6.js` | Réussi |
+| `node --check sw.js` | Réussi |
+| Tests FSRS-6 ciblés | 22 assertions réussies |
+| Tests scheduler / DS / maths / import IA | 48 assertions par le banc de tests, tous les tests passent |
+| Validation HTML et unicité des IDs | Réussie |
+| Références locales `index.html` et assets du Service Worker | Présentes |
+| Validation JSON du manifeste | Réussie |
+| Zoom navigateur global désactivé | Non : aucun `user-scalable=no` ni `maximum-scale=1` |
+| Dépendances script/style distantes | Aucune |
+
+### Non vérifié dans cet environnement
+
+- Pas de test tactile réel dans Safari sur ton iPhone 13 Pro.
+- Pas de test complet IndexedDB dans Safari (migration, média Blob, transaction atomique et restauration de grande sauvegarde) ; le code a été revu et les tests logique/syntaxe sont passés, mais ces parcours doivent être contrôlés sur appareil.
+- Le navigateur Chromium headless de l'environnement n'a pas fourni un rendu exploitable ; aucune validation visuelle de bout en bout n'est revendiquée.
+- Pas de comparaison exhaustive automatique, état par état, avec le binaire officiel Anki.
+
+## 9. Conclusion
+
+FLASH 6.2.0 rassemble les fonctions historiques, le journal détaillé, le port des équations FSRS-6, les étapes principales d'apprentissage/réapprentissage, la dispersion des échéances, la préparation DS indépendante, le clavier scientifique, la suppression hiérarchique, les retouches Liquid Glass et le correctif de zoom des champs.
+
+Il s'agit d'une version installable candidate, avec contrôles statiques et tests ciblés passés. La compatibilité algorithmique doit être décrite comme **FSRS-6 porté et planification principale inspirée du scheduler Anki**, et non comme clone intégral certifié d'Anki. La validation finale de l'expérience iPhone (Safari réel, base locale et tactile) reste à faire sur ton appareil.

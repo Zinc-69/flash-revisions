@@ -1,49 +1,71 @@
-# FLASH 6.0 — installation et mise à jour
+# FLASH 6.2.0 — Guide d'installation et de mise à jour
 
-## État de cette livraison
+## Avant toute chose : sauvegarder la V5
 
-Cette archive est une **étape de consolidation V6**, pas encore une version à considérer comme équivalente à Anki. Elle conserve l'algorithme FSRS-6 simplifié de V5 tout en ajoutant le journal de révision et les améliorations d'interface. Pour une utilisation de production avec une reproduction complète du planificateur Anki, attendre l'intégration et la validation du moteur `fsrs` 6.6.2.
+Sur l'application FLASH actuellement installée :
+1. Ouvre **Paramètres**.
+2. Appuie sur **Exporter ma sauvegarde**.
+3. Enregistre le fichier JSON dans l'app **Fichiers** de l'iPhone et/ou sur ton PC.
 
-## Publication sur GitHub Pages
+Ne supprime pas l'ancienne application ni les données Safari. La nouvelle version utilise la même base locale sur la même adresse GitHub Pages et réalise une mise à niveau IndexedDB, mais une sauvegarde préalable reste indispensable.
 
-1. Extraire l'archive ZIP sur Windows 11.
-2. Ouvrir le dépôt GitHub qui héberge FLASH.
-3. Remplacer les fichiers du dépôt par **tout le contenu** de cette archive. `index.html`, `app.js`, `styles.css`, `sw.js`, `manifest.webmanifest` et `icons/` doivent être à la racine.
-4. Commit les changements sur `main`.
-5. Dans Settings → Pages, conserver `Deploy from a branch`, `main`, `/(root)`.
-6. Après le déploiement, ouvrir l'URL HTTPS du dépôt.
+## 1. Préparer les fichiers sur Windows 11
 
-## Mise à jour sur l'iPhone
+1. Télécharge `FLASH-iPhone-PWA-v6.2.zip`.
+2. Clic droit → **Extraire tout…**.
+3. Ouvre le dossier extrait. Tu dois voir directement `index.html`, `app.js`, `fsrs6.js`, `styles.css`, `sw.js`, `manifest.webmanifest` et le dossier `icons`.
 
-1. Garde la même URL GitHub Pages.
-2. Ouvre l'application dans Safari avec une connexion Internet, laisse la nouvelle version charger, puis ferme-la.
-3. Relance l'icône FLASH sur l'écran d'accueil.
-4. Vérifie dans Paramètres que la version affichée est FLASH 6.0.
+Ne publie pas le ZIP lui-même et ne place pas les fichiers dans un sous-dossier supplémentaire.
 
-La base IndexedDB conserve le nom `flash-local-v5` et passe du schéma 1 au schéma 2 pour ajouter le journal `reviewLogs`. Les cartes et médias V5 existants sont conservés ; l'historique détaillé ne commence qu'à partir des révisions effectuées avec cette version. Fais une sauvegarde avant toute mise à jour importante.
+## 2. Remplacer les fichiers sur GitHub Pages
 
-## Nouveautés visibles
+1. Ouvre le dépôt GitHub qui héberge actuellement FLASH.
+2. Remplace les anciens fichiers à la racine par ceux de l'archive.
+3. Ajoute impérativement `fsrs6.js` : c'est le nouveau moteur de calcul.
+4. Remplace aussi `index.html`, `app.js`, `styles.css`, `sw.js`, `manifest.webmanifest` et le dossier `icons`.
+5. Clique sur **Commit changes** sur la branche publiée (généralement `main`).
+6. Dans Settings → Pages, garde la configuration GitHub Pages déjà utilisée (branche et dossier racine actuels).
 
-- Suppression d'une matière complète depuis Bibliothèque : la croix supprime tous ses chapitres, cartes, médias et événements de journal après confirmation.
-- Suppression de chapitre et de carte toujours disponible.
-- Clavier de symboles étendu avec notations structurées LaTeX : place le curseur dans les accolades après insertion d'un indice, d'un exposant, d'une racine ou d'une barre.
-- Prompt IA aligné sur la syntaxe du clavier : demander à l'IA de générer les mêmes notations LaTeX.
-- Journal de révision local inclus dans les nouvelles sauvegardes JSON.
-- Réglage CSS des champs à 16 px minimum sur mobile pour éviter le zoom automatique de Safari iOS.
-- Alignement vertical des informations et boutons dans les lignes de DS.
+Le contenu du dossier `tests/` et les fichiers Markdown servent à la vérification et à la documentation ; ils ne sont pas requis pour le site.
 
-## Pourquoi Safari zoome-t-il quand on touche une zone de texte ?
+## 3. Actualiser l'iPhone
 
-Sur iPhone, Safari agrandit automatiquement la page lorsqu'un champ de saisie a une taille de texte calculée inférieure à 16 px. FLASH applique maintenant `font-size: 16px` aux champs concernés sur petit écran, ce qui doit empêcher ce zoom sans désactiver le zoom général de la page. Il ne faut pas bloquer le zoom global avec `maximum-scale=1` : cela nuirait à l'accessibilité. Si le phénomène persiste après mise à jour du cache, vérifier les réglages d'accessibilité/zoom de l'iPhone et tester dans Safari, pas uniquement depuis un aperçu intégré.
+1. Vérifie que le site est publié sur l'URL habituelle.
+2. Ouvre cette URL dans **Safari** avec Internet activé.
+3. Recharge la page et attends que FLASH 6.2 s'affiche.
+4. Ferme Safari puis relance l'icône FLASH sur l'écran d'accueil.
+5. Ouvre Paramètres → À propos et vérifie que la version affichée est **FLASH 6.2**.
 
-## Révisions, DS et sauvegardes
+La version du cache Service Worker a changé (`6.2.0`). Le navigateur doit télécharger les nouveaux fichiers et remplacer son ancien cache. Si l'ancienne version reste affichée, ouvre à nouveau l'URL Safari et recharge ; ne supprime pas immédiatement les données du site, car elles contiennent tes cartes.
 
-- Aucune limite quotidienne ni limite de session n'est ajoutée.
-- Les DS restent un mécanisme de préparation distinct de l'état mémoriel FSRS.
-- La révision blanche ne modifie pas les échéances FSRS.
-- Les cartes, médias, journal et plans de DS sont enregistrés localement dans IndexedDB. Aucune API distante ne reçoit les cours.
-- Exporte régulièrement une sauvegarde JSON et conserve-la dans Fichiers ou sur un autre support.
+## 4. Données existantes
 
-## Limite algorithmique à ce stade
+FLASH 6.2 utilise `flash-local-v5`, portée au schéma IndexedDB 3. La mise à niveau conserve les cartes et médias existants de V5 et ajoute un magasin `reviewLogs`. Les révisions réalisées après la mise à jour seront détaillées dans ce journal ; les anciennes statistiques V5 ne peuvent pas être transformées en historique réponse par réponse.
 
-Le journal est maintenant conservé, mais le planificateur n'est pas encore un clone complet du scheduler Anki. Il manque encore l'intégration vérifiée de la bibliothèque de référence `fsrs` 6.6.2, l'état complet New/Learning/Review/Relearning, les étapes d'apprentissage et de réapprentissage configurables, le fuzz identique à Anki et l'optimiseur personnalisé. Ne pas interpréter le journal ajouté comme la preuve que ces fonctions sont déjà opérationnelles.
+La sauvegarde JSON V3 contient désormais les chapitres, cartes, médias, historique, programmes DS et réglages. L'import accepte aussi les anciens formats V1 et V2.
+
+**Important :** ne change pas le domaine ou le chemin de ton site GitHub Pages pendant la mise à jour. IndexedDB est rattaché à l'origine du site ; si l'URL change, le navigateur verra une autre base locale.
+
+## 5. Vérifications après installation
+
+- Dans Bibliothèque, vérifie la présence de tes matières et chapitres.
+- Ouvre un chapitre et vérifie quelques cartes avec médias.
+- Dans Paramètres, lance **Vérifier le stockage**.
+- Crée un DS de test avec une matière/chapitre, puis supprime-le.
+- Vérifie les boutons « Supprimer le chapitre » et « Supprimer la matière » uniquement sur des données de test : ces suppressions sont définitives.
+- Ouvre une carte en création et touche le champ texte : Safari ne devrait plus zoomer automatiquement. Le zoom manuel de la page reste autorisé.
+- Exporte une sauvegarde de contrôle.
+
+## 6. À propos du zoom iPhone
+
+Safari iOS zoome automatiquement au focus sur certains champs dont la police calculée est inférieure à 16 px. FLASH applique 16 px aux champs éditables sur écrans étroits et appareils tactiles, sans agrandir les titres ou tous les textes de l'interface et sans désactiver le zoom de page. Tu n'as normalement aucun réglage iPhone à modifier.
+
+## 7. Fonctionnement hors ligne
+
+Après le premier chargement en ligne et l'installation du Service Worker, l'application peut ouvrir les fichiers mis en cache et utiliser IndexedDB sans connexion. La publication sur GitHub Pages fournit les fichiers statiques ; elle ne reçoit pas les cartes ni les médias.
+
+Conserve une sauvegarde externe : la suppression des données Safari, la perte de l'appareil ou la suppression des données du site peut effacer la base locale.
+
+## 8. Limites à connaître
+
+Le modèle FSRS-6 et les principales transitions de révision sont portés en JavaScript, mais FLASH n'est pas un clone complet de toutes les fonctions avancées d'Anki. L'optimiseur personnalisé n'est pas activé. Le parseur mathématique n'est pas un moteur LaTeX intégral. Enfin, les tests statiques et logiques ne remplacent pas une validation physique de Safari sur ton iPhone ; ce test doit être fait après l'installation.
