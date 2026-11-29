@@ -232,7 +232,7 @@ body{background:radial-gradient(ellipse at 50% -20%,rgba(71,99,137,.12),transpar
 @media(min-width:680px){.hero-card-large{min-height:420px;padding:35px}}
 
 
-/* FLASH 4.0 — DS tracking, multi-scope selection, centered date and compact sessions */
+/* FLASH 4.0 — DS tracking, multi-scope selection and centered date */
 .exam-date-field { align-items:center; }
 .exam-date-field label { width:100%; text-align:center; }
 .exam-date-field input[type="date"] { display:block; width:min(100%,270px); margin:0 auto; text-align:center; text-align-last:center; min-height:46px; color-scheme:dark; }
@@ -269,3 +269,23 @@ body{background:radial-gradient(ellipse at 50% -20%,rgba(71,99,137,.12),transpar
 .scope-chapters { border-top:0; padding-top:0; }
 .hero-card-large { cursor:pointer; }
 .hero-card-large:focus-visible { outline:2px solid #8eadd3; outline-offset:3px; }
+
+
+/* FLASH 5 — clavier de symboles et rendu mathématique local (MathML natif) */
+.symbol-picker { margin-top: 9px; border: 1px solid rgba(151,180,216,.16); border-radius: 12px; background: rgba(11,21,36,.72); overflow: hidden; }
+.symbol-picker-head { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:9px 11px; color:var(--muted); font-size:11px; }
+.symbol-grid { padding: 2px 10px 12px; }
+.symbol-group { margin-top:10px; }
+.symbol-group > strong { display:block; margin-bottom:7px; color:var(--muted); font-size:10px; letter-spacing:.06em; text-transform:uppercase; }
+.symbol-group > div { display:flex; flex-wrap:wrap; gap:6px; }
+.symbol-key { min-width:36px; min-height:34px; padding:5px 8px; border:1px solid rgba(151,180,216,.18); border-radius:8px; color:var(--text); background:#101e31; font-size:14px; cursor:pointer; }
+.symbol-key:active { background:#1b3555; transform:translateY(1px); }
+.math-inline { display:inline-block; max-width:100%; vertical-align:middle; padding:0 2px; }
+.math-block { overflow-x:auto; max-width:100%; margin:9px 0; padding:8px 4px; text-align:center; }
+.math-inline math, .math-block math { color:inherit; font-size:1.08em; }
+.math-fallback { font-family:ui-monospace,monospace; white-space:pre-wrap; }
+.card-text { overflow-wrap:anywhere; }
+
+.exam-item-actions { display:flex; align-items:center; gap:6px; flex:0 0 auto; }
+.exam-review-button { min-height:32px; padding:6px 9px; border:1px solid rgba(133,173,220,.25); border-radius:9px; background:rgba(83,129,184,.12); color:#c8dcf5; font-size:9px; white-space:nowrap; cursor:pointer; }
+@media(max-width:390px){ .exam-item { gap:7px; padding:9px; } .exam-item-date { width:48px; flex-basis:48px; padding-right:6px; } .exam-review-button { padding:5px 6px; font-size:8px; } }

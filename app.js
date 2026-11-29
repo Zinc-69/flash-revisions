@@ -1,36 +1,55 @@
 /* FLASH — application de flashcards locale. Aucune donnée n'est envoyée sur un serveur. */
 'use strict';
 
-const DB_NAME = 'flash-local-v4';
+const DB_NAME = 'flash-local-v5';
 const DB_VERSION = 1;
 const MAX_FILE_BYTES = 60 * 1024 * 1024;
 const DAY = 24 * 60 * 60 * 1000;
-const PROMPT_IA = `Tu es un expert en pédagogie et mémorisation active. Transforme les cours fournis en flashcards précises, autonomes et fidèles.
-Le document peut contenir PLUSIEURS MATIÈRES et PLUSIEURS CHAPITRES : identifie-les et sépare les cartes automatiquement. Répète les métadonnées à chaque changement de chapitre ou matière.
-RÈGLES : une seule connaissance par carte ; question autonome et précise ; réponse concise mais exacte ; conserve définitions, dates, formules, unités et nuances ; aucun ajout inventé ; évite doublons ; tags utiles.
-Réponds uniquement avec le format suivant, sans introduction, conclusion ni bloc de code. Utilise autant de groupes que nécessaire :
-#FLASHCARDS:3
+const PROMPT_IA = `Tu es un professeur expert de Terminale générale, spécialités mathématiques et physique-chimie, et un concepteur exigeant de flashcards pour la mémorisation active.
+
+MISSION : transforme le ou les documents fournis en flashcards adaptées EXACTEMENT à la demande de l'élève. L'élève peut demander de traiter tout le cours ou seulement une partie (section, sous-partie, notions, propriétés, démonstrations, exercices, exemples). Respecte strictement le périmètre demandé : ne synthétise pas les parties explicitement exclues. Si la demande est ciblée, utilise le reste du cours uniquement comme contexte pour comprendre, sans créer de cartes hors périmètre.
+
+LIBERTÉ PÉDAGOGIQUE :
+- Tu peux produire une synthèse structurée en plusieurs cartes, des cartes de définitions, propriétés, théorèmes, méthodes, démonstrations, pièges, unités, interprétations physiques et exercices d'application.
+- Si l'élève demande des exercices, reprends ceux du cours quand ils sont pertinents ou crée des exercices très proches du niveau et des méthodes du cours. Donne un énoncé autonome et une correction détaillée mais concise, avec les étapes de raisonnement et les résultats.
+- Transforme les propriétés en questions de rappel (énoncé, conditions d'application, conséquences, cas limites, méthode d'utilisation), pas seulement en phrases à apprendre.
+- Distingue clairement une formule, la signification de ses variables, ses unités et les conditions dans lesquelles elle s'applique.
+- Adapte le nombre de cartes à la densité du contenu : exhaustif sans répétitions inutiles. Une carte = une connaissance ou une étape de raisonnement principale.
+- Ne complète jamais une information manquante par une invention. Signale dans une carte les ambiguïtés ou données absentes si elles empêchent une réponse fiable.
+
+MATHÉMATIQUES ET PHYSIQUE :
+- Préserve rigoureusement les notations et les symboles. Utilise LaTeX pour les expressions : \\( ... \\) en ligne et \\[ ... \\] pour une formule isolée.
+- Utilise les lettres grecques (\\alpha, \\beta, \\Delta, \\lambda, \\mu, \\omega, \\theta, etc.), indices (u_n, x_0), exposants (e^x, 10^{-3}), vecteurs (\\vec{F}, \\overrightarrow{AB}), dérivées, fractions (\\frac{a}{b}), racines (\\sqrt{x}), sommes (\\sum), limites (\\lim), intégrales (\\int), probabilités, ensembles et unités SI lorsque cela convient.
+- Écris les suites avec leurs indices et leur mode de définition (explicite ou récurrent), les fonctions avec leurs domaines, et les vecteurs avec une notation cohérente.
+- N'écris pas les formules en texte approximatif si une expression LaTeX est possible. Vérifie les parenthèses, indices, signes, puissances et unités.
+
+STRUCTURE DES CARTES : question claire, autonome et précise ; réponse exacte et suffisamment complète pour être comprise sans le cours ; ajoute les étapes d'un calcul lorsque c'est un exercice. Évite les questions trop vagues, les réponses d'un seul mot sans contexte et les cartes qui mélangent plusieurs notions indépendantes.
+
+FORMAT DE SORTIE OBLIGATOIRE : réponds UNIQUEMENT avec le format FLASH ci-dessous, sans introduction, conclusion, Markdown, tableau ni bloc de code. Les champs Q et A peuvent contenir du LaTeX et plusieurs lignes. Répète #SUBJECT et #CHAPTER à chaque changement de groupe. N'ajoute aucun commentaire en dehors des cartes.
+
+#FLASHCARDS:4
 #SUBJECT: Mathématiques
 #CHAPTER: Suites numériques
 ##CARD
-Q: Question
-A: Réponse
+Q: Comment définir une suite par récurrence ?
+A: Une suite définie par récurrence est donnée par un terme initial et une relation, par exemple \\(u_0=2\\) et \\(u_{n+1}=u_n+3\\).
 TAGS: définition; méthode
 ##CARD
-Q: Autre question
-A: Autre réponse
-TAGS: formule
+Q: Exercice — On définit \\(u_0=2\\) et \\(u_{n+1}=u_n+3\\). Calculer \\(u_1\\) et \\(u_2\\).
+A: \\(u_1=2+3=5\\), puis \\(u_2=5+3=8\\). On applique la relation de récurrence successivement.
+TAGS: exercice; suites
 
 #SUBJECT: Physique-chimie
-#CHAPTER: Ondes mécaniques
+#CHAPTER: Ondes
 ##CARD
-Q: Question
-A: Réponse
-TAGS: cours
+Q: Quelle relation relie la célérité \\(v\\), la longueur d'onde \\(\\lambda\\) et la période \\(T\\) ?
+A: \\(v=\\frac{\\lambda}{T}=\\lambda f\\), avec \\(v\\) en m·s⁻¹, \\(\\lambda\\) en m, \\(T\\) en s et \\(f\\) en Hz.
+TAGS: formule; unités
 
-IMPORTANT : avant chaque groupe de cartes d'un nouveau chapitre ou d'une nouvelle matière, répète #SUBJECT et #CHAPTER. Tous les groupes doivent respecter exactement cette structure.
-COURS À TRANSFORMER :
-[COLLE ICI TES COURS]`;
+RÈGLE DE CLASSEMENT : utilise les matières et chapitres présents dans le cours ; si le document ne permet pas de les identifier, choisis des intitulés explicites et cohérents. Le texte de la demande de l'élève prime sur l'exemple ci-dessus.
+
+DEMANDE DE L'ÉLÈVE ET COURS :
+[COLLE ICI TA DEMANDE, PUIS TON COURS COMPLET]`;
 
 let dbPromise;
 let allCards = [];
@@ -49,8 +68,7 @@ let reviewSetup = true;
 let reviewMode = 'spaced';
 let activeReviewCardId = null;
 let reviewOrder = [];
-const REVIEW_BATCH_SIZE = 8;
-const EXAM_PREP_DAILY_LIMIT = 24;
+const FSRS_FUZZ_ENABLED = true;
 const FSRS_WEIGHTS = [0.212, 1.2931, 2.3065, 8.2956, 6.4133, 0.8334, 3.0194, 0.001, 1.8722, 0.1666, 0.796, 1.4835, 0.0614, 0.2629, 1.6483, 0.6014, 1.8729, 0.5425, 0.0912, 0.0658, 0.1542];
 const FSRS_DECAY = FSRS_WEIGHTS[20];
 const FSRS_FACTOR = Math.pow(0.9, -1 / FSRS_DECAY) - 1;
@@ -211,34 +229,28 @@ function getDueCards(now = Date.now()) {
     if ((card.dueAt || 0) <= now && (!filter || filter.has(card.id))) byId.set(card.id, card);
   }
 
-  // DS preparation adds a controlled daily quota of not-yet-reviewed cards.
-  // A card reviewed today is never re-injected as an exam-prep card that day.
+  // DS: progressive preparation, without a daily ceiling. This adds only the
+  // portion planned for today; the student can still start a white review of
+  // the complete DS scope at any time.
   const todayStart = localDayStart(now);
-  let examPrepAdded = 0;
   const upcoming = [...examPlans]
     .filter(plan => plan.date && new Date(`${plan.date}T23:59:59`).getTime() >= now)
     .sort((a, b) => a.date.localeCompare(b.date));
 
   for (const plan of upcoming) {
-    if (examPrepAdded >= EXAM_PREP_DAILY_LIMIT) break;
     const scoped = scopeCards(plan.scopes || []);
     if (!scoped.length) continue;
     const daysLeft = Math.max(1, Math.ceil((new Date(`${plan.date}T23:59:59`).getTime() - now) / DAY));
     const alreadyCoveredToday = scoped.filter(card => (card.lastReviewedAt || 0) >= todayStart || byId.has(card.id)).length;
     const dailyTarget = Math.ceil(scoped.length / daysLeft);
-    const needed = Math.min(EXAM_PREP_DAILY_LIMIT - examPrepAdded, Math.max(0, dailyTarget - alreadyCoveredToday));
-    if (!needed) continue;
-
+    const needed = Math.max(0, dailyTarget - alreadyCoveredToday);
     const candidates = scoped
       .filter(card => !byId.has(card.id) && (card.dueAt || 0) > now && (card.lastReviewedAt || 0) < todayStart)
       .sort((a, b) => {
         const priority = card => (Number(card.fsrsDifficulty || 5) * 2) + (Number(card.lapses || 0) * 1.5) - Math.log1p(Number(card.fsrsStability || 0.3));
         return priority(b) - priority(a) || (a.dueAt || 0) - (b.dueAt || 0);
       });
-    for (const card of candidates.slice(0, needed)) {
-      byId.set(card.id, card);
-      examPrepAdded++;
-    }
+    for (const card of candidates.slice(0, needed)) byId.set(card.id, card);
   }
 
   return [...byId.values()].sort((a, b) => (a.dueAt || 0) - (b.dueAt || 0));
@@ -312,10 +324,60 @@ function linksHTML(links) {
   }).join('')}</div>`;
 }
 
+const TEX_SYMBOLS = {
+  alpha:'α', beta:'β', gamma:'γ', delta:'δ', Delta:'Δ', epsilon:'ε', varepsilon:'ϵ', theta:'θ', Theta:'Θ', lambda:'λ', mu:'μ', nu:'ν', pi:'π', rho:'ρ', sigma:'σ', Sigma:'Σ', tau:'τ', phi:'φ', varphi:'ϕ', omega:'ω', Omega:'Ω',
+  infty:'∞', times:'×', cdot:'·', cdotp:'·', div:'÷', pm:'±', mp:'∓', le:'≤', leq:'≤', ge:'≥', geq:'≥', neq:'≠', approx:'≈', equiv:'≡', propto:'∝', to:'→', rightarrow:'→', Rightarrow:'⇒', leftarrow:'←', Leftarrow:'⇐', leftrightarrow:'↔', Leftrightarrow:'⇔', implies:'⇒', iff:'⇔', in:'∈', notin:'∉', subset:'⊂', subseteq:'⊆', cup:'∪', cap:'∩', emptyset:'∅', forall:'∀', exists:'∃', partial:'∂', nabla:'∇', sum:'∑', prod:'∏', int:'∫', lim:'lim', sin:'sin', cos:'cos', tan:'tan', ln:'ln', log:'log', exp:'exp', max:'max', min:'min', perp:'⊥', parallel:'∥', angle:'∠', degree:'°', circ:'∘', land:'∧', lor:'∨', neg:'¬', dots:'…', cdots:'⋯',
+};
+function mathML(tex) {
+  const src=String(tex).trim(); let i=0;
+  const escMath = x => String(x).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  function group(){ if(src[i]==='{'){i++;const v=sequence(true);if(src[i]==='}')i++;return v;}return atom(); }
+  function atom(){
+    if(i>=src.length)return '<mi></mi>';
+    if(src[i]==='\\'){
+      i++;let name='';while(i<src.length && /[A-Za-z]/.test(src[i]))name+=src[i++];
+      if(!name){const c=src[i++]||'';return `<mo>${escMath(c)}</mo>`;}
+      if(name==='frac'){const a=group(),b=group();return `<mfrac>${a}${b}</mfrac>`;}
+      if(name==='sqrt'){return `<msqrt>${group()}</msqrt>`;}
+      if(name==='vec'||name==='overrightarrow'||name==='widehat'||name==='hat'||name==='bar'||name==='overline'||name==='dot'||name==='ddot'){const v=group();const accent=({vec:'→',overrightarrow:'→',widehat:'ˆ',hat:'ˆ',bar:'¯',overline:'¯',dot:'˙',ddot:'¨'})[name];return `<mover accent="true">${v}<mo>${accent}</mo></mover>`;}
+      if(name==='text'||name==='mathrm'||name==='mathbf'||name==='mathbb'||name==='mathcal'||name==='operatorname'){
+        const v=group(); if(name==='text')return v.replace(/<mi>/g,'<mtext>').replace(/<\/mi>/g,'</mtext>');
+        const variant=({mathrm:'normal',mathbf:'bold',mathbb:'double-struck',mathcal:'script',operatorname:'normal'})[name];return `<mstyle mathvariant="${variant}">${v}</mstyle>`;
+      }
+      if(name==='left'||name==='right'){return atom();}
+      if(name==='quad'||name==='qquad'){return '<mspace width="1em"/>';}
+      if(name===',')return '<mspace width="0.2em"/>';
+      if(name===';')return '<mspace width="0.35em"/>';
+      if(name==='!')return '<mspace width="-0.15em"/>';
+      if(name===' ')return '<mspace width="0.3em"/>';
+      const val=TEX_SYMBOLS[name]; if(val){const tag=/^(sin|cos|tan|ln|log|exp|max|min|lim)$/.test(name)?'mi':'mo';return `<${tag}>${escMath(val)}</${tag}>`;}
+      return `<mi>${escMath(name)}</mi>`;
+    }
+    const c=src[i++];
+    if(c==='{') {i--;return group();}
+    if(/[0-9]/.test(c)){let n=c;while(i<src.length&&/[0-9.,]/.test(src[i]))n+=src[i++];return `<mn>${escMath(n)}</mn>`;}
+    if(/[A-Za-z]/.test(c))return `<mi>${escMath(c)}</mi>`;
+    if(c===' ' )return '<mspace width="0.25em"/>';
+    return `<mo>${escMath(c)}</mo>`;
+  }
+  function sequence(stop=false){let out='';while(i<src.length && !(stop&&src[i]==='}')){
+    let base=atom(); let sub='',sup='';
+    while(i<src.length && (src[i]==='_'||src[i]==='^')){const op=src[i++],v=group();if(op==='_')sub=v;else sup=v;}
+    if(sub&&sup)base=`<msubsup>${base}${sub}${sup}</msubsup>`;else if(sub)base=`<msub>${base}${sub}</msub>`;else if(sup)base=`<msup>${base}${sup}</msup>`;
+    out+=base;
+  }return `<mrow>${out}</mrow>`;}
+  try {const body=sequence();return `<math xmlns="http://www.w3.org/1998/Math/MathML" display="inline">${body}</math>`;} catch {return `<span class="math-fallback">${escMath(tex)}</span>`;}
+}
+function renderRichText(value){
+  const text=String(value??''); const parts=[]; const pattern=/\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|\$\$([\s\S]+?)\$\$|\$([^$\n]+)\$/g; let last=0,m;
+  while((m=pattern.exec(text))){parts.push(esc(text.slice(last,m.index)).replace(/\n/g,'<br>'));const expr=m[1]??m[2]??m[3]??m[4];const block=!!(m[1]||m[3]);const html=mathML(expr);parts.push(block?`<div class="math-block">${html.replace('display="inline"','display="block"')}</div>`:`<span class="math-inline">${html}</span>`);last=pattern.lastIndex;}
+  parts.push(esc(text.slice(last)).replace(/\n/g,'<br>'));return parts.join('');
+}
+
 function cardSideHTML(card, side) {
   const text = side === 'question' ? card.question : card.answer;
   const links = side === 'question' ? card.questionLinks : card.answerLinks;
-  return `<div class="card-text">${esc(text)}</div>${mediaHTML(card, side)}${linksHTML(links)}`;
+  return `<div class="card-text">${renderRichText(text)}</div>${mediaHTML(card, side)}${linksHTML(links)}`;
 }
 
 function render() {
@@ -384,20 +446,20 @@ function renderExamList() {
   return [...upcoming].sort((a,b)=>a.date.localeCompare(b.date)).map(plan => {
     const left = Math.ceil((new Date(`${plan.date}T23:59:59`).getTime() - Date.now()) / DAY);
     const status = left < 0 ? 'Passé' : left === 0 ? "Aujourd'hui" : `J-${left}`;
-    return `<article class="exam-item"><div class="exam-item-date"><strong>${new Date(plan.date+'T12:00:00').toLocaleDateString('fr-FR',{day:'2-digit',month:'short'})}</strong><small>${status}</small></div><div class="exam-item-info"><strong>${esc(plan.title || 'Devoir surveillé')}</strong><small>${esc(scopeLabel(plan.scopes))}</small></div><button class="mini-button exam-delete" data-action="delete-exam" data-id="${esc(plan.id)}" aria-label="Supprimer ce DS">×</button></article>`;
+    return `<article class="exam-item"><div class="exam-item-date"><strong>${new Date(plan.date+'T12:00:00').toLocaleDateString('fr-FR',{day:'2-digit',month:'short'})}</strong><small>${status}</small></div><div class="exam-item-info"><strong>${esc(plan.title || 'Devoir surveillé')}</strong><small>${esc(scopeLabel(plan.scopes))}</small></div><div class="exam-item-actions"><button class="exam-review-button" data-action="review-exam" data-id="${esc(plan.id)}">Réviser tout</button><button class="mini-button exam-delete" data-action="delete-exam" data-id="${esc(plan.id)}" aria-label="Supprimer ce DS">×</button></div></article>`;
   }).join('');
 }
 
 function renderReview() {
   if (reviewSetup) {
-    main.innerHTML=`<div class="page-heading"><div><div class="eyebrow">RÉVISIONS</div><h1>Pile du moment.</h1><p class="subtitle">Des mini-sessions espacées, adaptées à tes prochains contrôles.</p></div></div>
+    main.innerHTML=`<div class="page-heading"><div><div class="eyebrow">RÉVISIONS</div><h1>Pile du moment.</h1><p class="subtitle">Toutes tes cartes disponibles, sans quota quotidien ni limite de session.</p></div></div>
     <section class="form-card exam-panel"><div class="section-head"><h2>Programmer un DS</h2><span class="eyebrow">ÉCHÉANCE</span></div>
       <div class="field exam-date-field"><label for="exam-date">Date du DS</label><input id="exam-date" type="date" min="${localDateInputValue()}" value=""></div>
       <div class="field"><label>Matières et chapitres concernés</label><p class="inline-note">Coche une matière pour tout inclure, ou sélectionne seulement certains chapitres. Tu peux combiner plusieurs matières. Ne rien cocher inclut toutes les matières.</p>${renderScopePicker('exam')}</div>
       <button class="primary-button" data-action="save-exam">Ajouter ce DS</button>
       <p class="inline-note">Chaque carte concernée est programmée en avance au fil des jours. Une même carte n'est pas ajoutée plusieurs fois le même jour au titre du DS.</p></section>
     <section class="section"><div class="section-head"><h2>DS à venir</h2><span class="eyebrow">SUIVI</span></div><div class="exam-list">${renderExamList()}</div></section>
-    <section class="section"><h2>Révision espacée</h2><button class="hero-card review-launch" data-action="start-spaced"><strong>Commencer la pile du moment</strong><span>${getDueCards().length} cartes disponibles · mini-sessions de ${REVIEW_BATCH_SIZE}</span></button></section>
+    <section class="section"><h2>Révision espacée</h2><button class="hero-card review-launch" data-action="start-spaced"><strong>Commencer la pile du moment</strong><span>${getDueCards().length} cartes disponibles · aucune limite de révision</span></button></section>
     <section class="section"><h2>Révision blanche</h2><div class="form-card"><p class="inline-note">Choisis librement plusieurs matières et chapitres. Une matière cochée sans chapitre sélectionné inclut toute la matière ; ne rien cocher inclut toutes les matières. Les cartes ratées reviennent en fin de pile, sans modifier leur planification.</p>
       <div class="field"><label>Matières et chapitres</label>${renderScopePicker('white')}</div>
       <button class="primary-button" data-action="start-white">Lancer la révision blanche</button></div></section>`;
@@ -408,15 +470,18 @@ function renderReview() {
   const card = queue[0] || null;
   if(!card){
     const remaining = getDueCards().length;
-    main.innerHTML=`<div class="page-heading"><div><div class="eyebrow">PILE DU MOMENT</div><h1>Mini-session terminée.</h1><p class="subtitle">${reviewSession.reviewed} carte(s) travaillée(s) pendant cette session.</p></div></div><div class="empty-state"><p>${remaining ? `${remaining} carte(s) restent disponibles. Fais une pause, puis lance une autre mini-session.` : 'Tu as terminé les cartes prévues pour le moment.'}</p>${remaining?`<button class="primary-button" data-action="continue-spaced">Nouvelle mini-session →</button>`:''}<button class="secondary-button" data-action="review-setup">Retour aux révisions</button></div>`;
+    main.innerHTML=`<div class="page-heading"><div><div class="eyebrow">PILE DU MOMENT</div><h1>Pile du moment terminée.</h1><p class="subtitle">${reviewSession.reviewed} carte(s) travaillée(s).</p></div></div><div class="empty-state"><p>${remaining ? `${remaining} carte(s) sont encore disponibles.` : 'Tu as terminé toutes les cartes actuellement dues et prévues par tes DS.'}</p>${remaining?`<button class="primary-button" data-action="continue-spaced">Continuer les révisions →</button>`:''}<button class="secondary-button" data-action="review-setup">Retour aux révisions</button></div>`;
     return;
   }
   activeReviewCardId=card.id;
   const deck=getDeck(card.deckId);
   const total=reviewSession.total||queue.length;
+  const recallEstimate = Number.isFinite(Number(card.fsrsStability)) && Number.isFinite(Number(card.fsrsDifficulty)) && card.lastReviewedAt
+    ? `Rappel estimé : ${Math.round(fsrsRetrievability(card.fsrsStability, Math.max(0, Math.round((localDayStart(Date.now())-localDayStart(card.lastReviewedAt))/DAY)))*100)} %`
+    : 'Première révision';
   main.innerHTML=`<div class="page-heading"><div><div class="eyebrow">PILE DU MOMENT</div><h1>À toi de jouer.</h1><p class="subtitle">${esc(deck?deck.subject+' · '+deck.chapter:'')}</p></div><button class="ghost-button" data-action="review-setup">Quitter</button></div>
   <div class="review-progress"><span>${queue.length} dans cette session</span><div class="progress-track"><div class="progress-fill" style="width:${Math.round(100*(reviewSession.reviewed)/Math.max(1,total))}%"></div></div><span>${reviewSession.reviewed}/${total}</span></div>
-  <div class="card-stack"><article class="flashcard"><div class="card-meta"><span class="card-tag">${esc(deck?deck.subject+' · '+deck.chapter:'')}</span><span>${card.totalReviews||0} révision(s)</span></div><div class="card-side-label">QUESTION</div>${cardSideHTML(card,'question')}${reviewRevealed?`<hr class="separator"><div class="card-side-label">RÉPONSE</div>${cardSideHTML(card,'answer')}`:''}</article></div>
+  <div class="card-stack"><article class="flashcard"><div class="card-meta"><span class="card-tag">${esc(deck?deck.subject+' · '+deck.chapter:'')}</span><span>${esc(recallEstimate)}</span></div><div class="card-side-label">QUESTION</div>${cardSideHTML(card,'question')}${reviewRevealed?`<hr class="separator"><div class="card-side-label">RÉPONSE</div>${cardSideHTML(card,'answer')}`:''}</article></div>
   ${reviewRevealed?`<div class="rating-grid"><button class="rating-button again" data-action="rate" data-rating="again"><strong>Encore</strong><small>10 min</small></button><button class="rating-button hard" data-action="rate" data-rating="hard"><strong>Difficile</strong><small>${nextIntervalPreview(card,'hard')}</small></button><button class="rating-button good" data-action="rate" data-rating="good"><strong>Bien</strong><small>${nextIntervalPreview(card,'good')}</small></button><button class="rating-button easy" data-action="rate" data-rating="easy"><strong>Facile</strong><small>${nextIntervalPreview(card,'easy')}</small></button></div>`:`<button class="primary-button reveal-button" data-action="reveal">Afficher la réponse ↓</button>`}`;
 }
 
@@ -434,8 +499,8 @@ function scopeCards(scopes){
 }
 function shuffleCards(list){const a=[...list];for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a;}
 
-function startSpacedSession() {
-  const available = shuffleCards(getDueCards()).slice(0, REVIEW_BATCH_SIZE);
+function startSpacedSession(cardsOverride = null) {
+  const available = shuffleCards(cardsOverride || getDueCards());
   reviewOrder = available.map(card=>card.id);
   activeReviewCardId = reviewOrder[0] || null;
   reviewSession = { reviewed: 0, total: available.length };
@@ -509,6 +574,25 @@ function fsrsNextState(card, rating, now=Date.now()) {
   return {stability,difficulty,retrievability,intervalDays:stability};
 }
 
+function stableHash(value) {
+  let h = 2166136261;
+  for (let i=0;i<String(value).length;i++) { h ^= String(value).charCodeAt(i); h = Math.imul(h,16777619); }
+  return h >>> 0;
+}
+
+// Deterministic constrained fuzz inspired by Anki's interval fuzzing.
+// It only applies to intervals >= 3 days and never schedules earlier than
+// the previous interval when FSRS proposes an increase.
+function applyIntervalFuzz(days, card, now=Date.now()) {
+  const rounded = Math.max(1, Math.round(days));
+  if (!FSRS_FUZZ_ENABLED || rounded < 3) return rounded;
+  const previous = Math.max(0, Math.round(Number(card.interval) || 0));
+  const min = Math.max(2, Math.round(rounded * 0.95 - 1), rounded > previous ? previous + 1 : 1);
+  const max = Math.max(min, Math.round(rounded * 1.05 + 1));
+  const seed = stableHash(`${card.id}|${rounded}`);
+  return min + (seed % (max - min + 1));
+}
+
 function intervalLabel(days) {
   if(days<1) return `${Math.max(1,Math.round(days*24))} h`;
   if(days<30) return `${Math.max(1,Math.round(days))} j`;
@@ -520,7 +604,7 @@ function nextIntervalPreview(card, rating) {
   if(rating==='again') return '10 min';
   const next=fsrsNextState(card,rating);
   const days=(next.stability/FSRS_FACTOR)*(Math.pow(FSRS_TARGET_RETENTION,-1/FSRS_DECAY)-1);
-  return intervalLabel(Math.max(1,Math.round(days))/1);
+  return intervalLabel(applyIntervalFuzz(days,card));
 }
 
 async function rateCurrentCard(rating) {
@@ -540,7 +624,7 @@ async function rateCurrentCard(rating) {
     card.dueAt=now+10*60*1000;
   } else {
     const intervalDays=(next.stability/FSRS_FACTOR)*(Math.pow(FSRS_TARGET_RETENTION,-1/FSRS_DECAY)-1);
-    const wholeDays=Math.max(1,Math.round(intervalDays));
+    const wholeDays=applyIntervalFuzz(intervalDays,card,now);
     card.interval=wholeDays;
     card.repetitions=(card.repetitions||0)+1;
     card.dueAt=now+wholeDays*DAY;
@@ -589,6 +673,16 @@ function renderCreate() {
   bindCreateForm();
 }
 
+const SYMBOL_GROUPS = [
+  ['Grecques', [['α','α'],['β','β'],['γ','γ'],['Δ','Δ'],['δ','δ'],['ε','ε'],['θ','θ'],['λ','λ'],['μ','μ'],['π','π'],['ρ','ρ'],['σ','σ'],['τ','τ'],['φ','φ'],['ω','ω'],['Ω','Ω'],['Σ','Σ'],['Π','Π'],['∑','∑'],['∫','∫']]],
+  ['Mathématiques', [['∞','∞'],['√','√'],['∛','∛'],['≤','≤'],['≥','≥'],['≠','≠'],['≈','≈'],['∝','∝'],['±','±'],['×','×'],['÷','÷'],['·','·'],['∈','∈'],['∉','∉'],['⊂','⊂'],['∪','∪'],['∩','∩'],['∅','∅'],['ℝ','ℝ'],['ℕ','ℕ'],['ℤ','ℤ'],['ℚ','ℚ'],['ℂ','ℂ'],['∀','∀'],['∃','∃'],['⇒','⇒'],['⇔','⇔']]],
+  ['Indices et exposants', [['x²','²'],['x³','³'],['xⁿ','ⁿ'],['x₀','₀'],['x₁','₁'],['xₙ','ₙ'],['uₙ','uₙ'],['uₙ₊₁','uₙ₊₁'],['10⁻³','10⁻³'],['eˣ','eˣ'],['∑','∑'],['lim','lim']]],
+  ['Physique-chimie', [['→','→'],['⃗','⃗'],['Δt','Δt'],['Δv','Δv'],['λ','λ'],['ν','ν'],['ω','ω'],['φ','φ'],['η','η'],['ρ','ρ'],['c','c'],['m·s⁻¹','m·s⁻¹'],['m·s⁻²','m·s⁻²'],['N','N'],['J','J'],['W','W'],['Pa','Pa'],['mol','mol'],['°C','°C'],['Ω','Ω'],['µ','µ']]]
+];
+function symbolPicker(target) {
+  return `<div class="symbol-picker"><div class="symbol-picker-head"><span>Insérer un symbole</span><button type="button" class="section-link" data-action="toggle-symbols" data-target="${target}">Afficher / masquer</button></div><div class="symbol-grid" data-symbol-grid="${target}" hidden>${SYMBOL_GROUPS.map(([name,items])=>`<div class="symbol-group"><strong>${name}</strong><div>${items.map(([label,value])=>`<button type="button" class="symbol-key" data-action="insert-symbol" data-target="${target}" data-symbol="${esc(value)}" title="Insérer ${esc(label)}">${esc(label)}</button>`).join('')}</div></div>`).join('')}<p class="inline-note">Pour les formules complexes, écris le LaTeX entre \\( ... \\), par exemple \\(u_{n+1}=u_n+r\\).</p></div></div>`;
+}
+
 function renderManualForm(edit, editDeck, selectedDeck) {
   const subject = editDeck?.subject || createBatch.subject || selectedDeck?.subject || '';
   const chapter = editDeck?.chapter || createBatch.chapter || selectedDeck?.chapter || '';
@@ -601,11 +695,11 @@ function renderManualForm(edit, editDeck, selectedDeck) {
       <div class="field"><label for="chapter">Chapitre</label><input id="chapter" name="chapter" required maxlength="80" placeholder="Ex. : Les ondes" value="${esc(chapter)}"></div>
     </div>
     <hr class="separator">
-    <div class="field"><label for="question">Question</label><textarea id="question" name="question" required placeholder="Écris une question précise…">${esc(edit?.question || '')}</textarea></div>
+    <div class="field"><label for="question">Question</label><textarea id="question" name="question" required placeholder="Écris une question précise…">${esc(edit?.question || '')}</textarea>${symbolPicker("question")}</div>
     <div class="field"><label for="question-media">Médias de la question</label><input class="file-input" id="question-media" name="questionMedia" type="file" accept="image/*,audio/*,video/*" multiple><small>Photos, sons ou vidéos depuis ton iPhone. 60 Mo maximum par fichier.</small></div>
     <div class="field"><label for="question-links">Liens de la question (facultatif)</label><input id="question-links" name="questionLinks" placeholder="https://… (un lien par ligne)" value="${esc((edit?.questionLinks || []).join('\n'))}"></div>
     <hr class="separator">
-    <div class="field"><label for="answer">Réponse</label><textarea id="answer" name="answer" required placeholder="Écris la réponse à mémoriser…">${esc(edit?.answer || '')}</textarea></div>
+    <div class="field"><label for="answer">Réponse</label><textarea id="answer" name="answer" required placeholder="Écris la réponse à mémoriser…">${esc(edit?.answer || '')}</textarea>${symbolPicker("answer")}</div>
     <div class="field"><label for="answer-media">Médias de la réponse</label><input class="file-input" id="answer-media" name="answerMedia" type="file" accept="image/*,audio/*,video/*" multiple><small>Tu peux joindre plusieurs fichiers.</small></div>
     <div class="field"><label for="answer-links">Liens de la réponse (facultatif)</label><input id="answer-links" name="answerLinks" placeholder="https://… (un lien par ligne)" value="${esc((edit?.answerLinks || []).join('\n'))}"></div>
     <div class="field"><label for="tags">Tags (facultatif)</label><input id="tags" name="tags" placeholder="Définition ; formule ; dates" value="${esc((edit?.tags || []).join('; '))}"></div>
@@ -618,11 +712,11 @@ function renderManualForm(edit, editDeck, selectedDeck) {
 function renderBulkForm(selectedDeck) {
   const subject = selectedDeck?.subject || createBatch.subject || '';
   const chapter = selectedDeck?.chapter || createBatch.chapter || '';
-  const example = `#FLASHCARDS:3\n#SUBJECT: Physique-chimie\n#CHAPTER: Les ondes\n##CARD\nQ: Qu'est-ce qu'une onde mécanique ?\nA: La propagation d'une perturbation dans un milieu matériel, sans transport global de matière.\nTAGS: définition; cours\n##CARD\nQ: ...\nA: ...`;
-  const prefill = subject || chapter ? `#FLASHCARDS:3\n#SUBJECT: ${subject || 'Matière'}\n#CHAPTER: ${chapter || 'Chapitre'}\n\n` : '';
+  const example = `#FLASHCARDS:4\n#SUBJECT: Physique-chimie\n#CHAPTER: Les ondes\n##CARD\nQ: Qu'est-ce qu'une onde mécanique ?\nA: La propagation d'une perturbation dans un milieu matériel, sans transport global de matière.\nTAGS: définition; cours\n##CARD\nQ: ...\nA: ...`;
+  const prefill = subject || chapter ? `#FLASHCARDS:4\n#SUBJECT: ${subject || 'Matière'}\n#CHAPTER: ${chapter || 'Chapitre'}\n\n` : '';
   return `<form id="bulk-card-form" class="form-card">
-    <div class="field"><label for="bulk-text">Flashcards au format FLASH v3 (compatible FLASH 4)</label><textarea class="large" id="bulk-text" name="bulkText" required placeholder="${esc(example)}">${esc(prefill)}</textarea><small>Colle ici la sortie de ton IA. Les champs Q et A peuvent contenir plusieurs lignes.</small></div>
-    <div class="format-box"><div style="display:flex;align-items:center;justify-content:space-between;gap:9px"><strong style="font-size:11px">Format standard FLASH v3</strong><button class="section-link" type="button" data-action="copy-format">Copier le prompt IA</button></div><pre>#FLASHCARDS:3
+    <div class="field"><label for="bulk-text">Flashcards au format FLASH v5 (compatible FLASH 5)</label><textarea class="large" id="bulk-text" name="bulkText" required placeholder="${esc(example)}">${esc(prefill)}</textarea><small>Colle ici la sortie de ton IA. Les champs Q et A peuvent contenir plusieurs lignes.</small></div>
+    <div class="format-box"><div style="display:flex;align-items:center;justify-content:space-between;gap:9px"><strong style="font-size:11px">Format standard FLASH v5</strong><button class="section-link" type="button" data-action="copy-format">Copier le prompt IA</button></div><pre>#FLASHCARDS:4
 #SUBJECT: Matière
 #CHAPTER: Chapitre
 ##CARD
@@ -635,7 +729,7 @@ A: Autre réponse</pre></div>
     <div class="notice"><span>ⓘ</span><span>La matière et le chapitre suffisent : toutes les cartes correspondantes sont regroupées automatiquement. Les médias se joignent ensuite depuis l'éditeur manuel.</span></div>
     <div class="form-actions"><button class="primary-button" type="submit">Importer les flashcards</button><button class="secondary-button" type="button" data-action="show-manual">Créer manuellement</button></div>
   </form>
-  <section class="section"><div class="section-head"><h2>Comment utiliser l'IA ?</h2></div><div class="form-card"><p class="inline-note">1. Copie le prompt FLASH v3 avec le bouton ci-dessus.</p><p class="inline-note">2. Colle-le dans ChatGPT, puis ajoute ton cours à la fin.</p><p class="inline-note">3. Demande à l'IA de respecter exactement le format.</p><p class="inline-note" style="margin-bottom:0">4. Copie le résultat complet et colle-le ici.</p></div></section>`;
+  <section class="section"><div class="section-head"><h2>Comment utiliser l'IA ?</h2></div><div class="form-card"><p class="inline-note">1. Copie le prompt FLASH v5 avec le bouton ci-dessus.</p><p class="inline-note">2. Colle-le dans ChatGPT, puis ajoute ton cours à la fin.</p><p class="inline-note">3. Demande à l'IA de respecter exactement le format.</p><p class="inline-note" style="margin-bottom:0">4. Copie le résultat complet et colle-le ici.</p></div></section>`;
 }
 
 function parseFlashText(text){
@@ -733,7 +827,7 @@ function bindCreateForm() {
   if (bulkForm) bulkForm.addEventListener('submit', async (event) => {
     event.preventDefault();
     const parsed = parseFlashText(new FormData(bulkForm).get('bulkText'));
-    if (!parsed.cards.length) return showToast('Aucune carte valide trouvée. Vérifie le format FLASH v3.');
+    if (!parsed.cards.length) return showToast('Aucune carte valide trouvée. Vérifie le format FLASH v5.');
     try {
       const decks = new Map();
       for (const item of parsed.cards) {
@@ -805,7 +899,7 @@ async function renderSettings() {
       <div class="form-actions"><button class="secondary-button" data-action="verify-storage">Vérifier le stockage</button></div></div>
     </section>
     <section class="section settings-section"><div class="section-head"><h2>Sauvegardes</h2></div><div class="form-card"><p class="inline-note">La sauvegarde inclut les cartes, leur progression et les fichiers audio, images et vidéos. Conserve le fichier exporté dans l'app Fichiers ou sur un autre support.</p><div class="form-actions" style="margin-top:15px"><button class="primary-button" data-action="export-backup">Exporter ma sauvegarde</button><button class="secondary-button" data-action="import-backup">Importer une sauvegarde</button></div></div></section>
-    <section class="section settings-section"><div class="section-head"><h2>À propos</h2></div><div class="form-card"><div class="stats-row"><span>Version</span><strong>FLASH 4.0</strong></div><div class="stats-row"><span>Algorithme</span><strong>FSRS-6 · rétention cible 90 %</strong></div><div class="stats-row"><span>Mode hors ligne</span><strong style="color:var(--green)">Disponible après installation</strong></div><div class="stats-row" style="border:0"><span>Serveur de données</span><strong>Aucun</strong></div></div></section>
+    <section class="section settings-section"><div class="section-head"><h2>À propos</h2></div><div class="form-card"><div class="stats-row"><span>Version</span><strong>FLASH 5.0</strong></div><div class="stats-row"><span>Algorithme</span><strong>FSRS-6 · rétention cible 90 %</strong></div><div class="stats-row"><span>Mode hors ligne</span><strong style="color:var(--green)">Disponible après installation</strong></div><div class="stats-row" style="border:0"><span>Serveur de données</span><strong>Aucun</strong></div></div></section>
     <section class="section"><button class="danger-button" data-action="erase-all">Supprimer toutes mes données</button></section>`;
 }
 
@@ -953,6 +1047,7 @@ main.addEventListener('click', async (event) => {
     else if(action==='toggle-subject'){const sub=button.dataset.subject;expandedSubjects.has(sub)?expandedSubjects.delete(sub):expandedSubjects.add(sub);renderLibrary();}
     else if(action==='save-exam'){const date=document.getElementById('exam-date')?.value||'';if(!date)return showToast('Choisis une date pour ce DS.');if(date<localDateInputValue())return showToast('La date du DS doit être aujourd’hui ou dans le futur.');const scopes=collectScopes('exam');const plan={id:uid(),date,title:'Devoir surveillé',scopes};examPlans.push(plan);await dbPut('settings',{key:'examPlans',value:examPlans});showToast('DS ajouté au suivi.');renderReview();}
     else if(action==='delete-exam'){examPlans=examPlans.filter(plan=>plan.id!==button.dataset.id);await dbPut('settings',{key:'examPlans',value:examPlans});showToast('DS supprimé.');renderReview();}
+    else if(action==='review-exam'){const plan=examPlans.find(item=>item.id===button.dataset.id);if(!plan)return;const cards=scopeCards(plan.scopes||[]);if(!cards.length)return showToast('Aucune carte dans le programme de ce DS.');window.__flashReviewFilter=null;view='review';document.querySelectorAll('.nav-item').forEach(b=>b.classList.toggle('active',b.dataset.view==='review'));startSpacedSession(cards);}
     else if(action==='start-spaced'||action==='continue-spaced'){startSpacedSession();}
     else if(action==='start-white'){const scope=collectScopes('white');const queue=shuffleCards(scopeCards(scope));if(!queue.length)return showToast('Aucune carte dans ce périmètre.');whiteSession={queue:queue.map(c=>c.id),currentId:queue[0].id,attempted:0,failed:[]};reviewMode='white';reviewSetup=false;reviewRevealed=false;renderReview();}
     else if(action==='white-fail'){whiteSession.failed.push(whiteSession.currentId);whiteSession.attempted++;const id=whiteSession.queue.shift();whiteSession.queue.push(id);whiteSession.currentId=whiteSession.queue[0]||null;reviewRevealed=false;renderWhiteReview();}
@@ -962,6 +1057,8 @@ main.addEventListener('click', async (event) => {
     else if (action === 'create-mode') { createMode = button.dataset.mode; editingCardId = null; renderCreate(); }
     else if (action === 'show-manual') { createMode = 'manual'; renderCreate(); }
     else if (action === 'cancel-edit') { editingCardId = null; selectedDeckId = null; view = 'library'; render(); }
+    else if (action === 'toggle-symbols') { const grid=document.querySelector(`[data-symbol-grid="${button.dataset.target}"]`); if(grid) grid.hidden=!grid.hidden; }
+    else if (action === 'insert-symbol') { const field=document.getElementById(button.dataset.target); if(field){ const start=field.selectionStart ?? field.value.length, end=field.selectionEnd ?? start, symbol=button.dataset.symbol || ''; field.setRangeText(symbol,start,end,'end'); field.focus(); } }
     else if (action === 'copy-format') await copyPrompt();
     else if (action === 'open-deck') { selectedDeckId = button.dataset.id; renderDeckDetail(selectedDeckId); }
     else if (action === 'back-library') { selectedDeckId = null; renderLibrary(); }
