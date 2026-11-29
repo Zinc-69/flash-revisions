@@ -1,7 +1,7 @@
 /* FLASH — application de flashcards locale. Aucune donnée n'est envoyée sur un serveur. */
 'use strict';
 
-const DB_NAME = 'flash-local-v3';
+const DB_NAME = 'flash-local-v4';
 const DB_VERSION = 1;
 const MAX_FILE_BYTES = 60 * 1024 * 1024;
 const DAY = 24 * 60 * 60 * 1000;
@@ -44,11 +44,17 @@ let selectedDeckId = null;
 let reviewSession = { reviewed: 0, total: 0 };
 let createBatch = { count: 0, subject: '', chapter: '', deckId: null };
 let storagePersisted = null;
-let examPlan = null;
+let examPlans = [];
 let reviewSetup = true;
 let reviewMode = 'spaced';
 let activeReviewCardId = null;
 let reviewOrder = [];
+const REVIEW_BATCH_SIZE = 8;
+const EXAM_PREP_DAILY_LIMIT = 24;
+const FSRS_WEIGHTS = [0.212, 1.2931, 2.3065, 8.2956, 6.4133, 0.8334, 3.0194, 0.001, 1.8722, 0.1666, 0.796, 1.4835, 0.0614, 0.2629, 1.6483, 0.6014, 1.8729, 0.5425, 0.0912, 0.0658, 0.1542];
+const FSRS_DECAY = FSRS_WEIGHTS[20];
+const FSRS_FACTOR = Math.pow(0.9, -1 / FSRS_DECAY) - 1;
+const FSRS_TARGET_RETENTION = 0.90;
 let whiteSession = { queue: [], currentId: null, attempted: 0, failed: [] };
 let expandedSubjects = new Set();
 const objectUrls = new Map();
@@ -183,24 +189,59 @@ function dateLabel(timestamp) {
   return new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'short' }).format(new Date(timestamp));
 }
 
+function localDateInputValue(date = new Date()) {
+  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
+  return local.toISOString().slice(0,10);
+}
+
 function fullDateLabel(date = new Date()) {
   return new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }).format(date);
 }
 
-function getDueCards() {
-  const now=Date.now(), filter=window.__flashReviewFilter;
-  const due=allCards.filter(card=>(card.dueAt||0)<=now&&(!filter||filter.has(card.id)));
-  if(examPlan?.date && examPlan.scope){
-    const target=new Date(examPlan.date+'T23:59:59').getTime(), days=Math.max(1,Math.ceil((target-now)/DAY));
-    if(target>=now){
-      const scope=scopeCards(examPlan.scope).filter(c=>!filter||filter.has(c.id));
-      const already=new Set(due.map(c=>c.id));
-      const future=scope.filter(c=>!already.has(c.id)).sort((a,b)=>{const difficulty=c=>((c.lapses||0)*2)+((2.5-Number(c.easeFactor||2.5))*4)-((c.repetitions||0)*0.05);return difficulty(b)-difficulty(a)||(a.dueAt||0)-(b.dueAt||0);});
-      const dailyTarget=Math.ceil(scope.length/days);
-      due.push(...future.slice(0,Math.max(0,dailyTarget-due.length)));
+function localDayStart(timestamp = Date.now()) {
+  const date = new Date(timestamp);
+  date.setHours(0, 0, 0, 0);
+  return date.getTime();
+}
+
+function getDueCards(now = Date.now()) {
+  const filter = window.__flashReviewFilter;
+  const byId = new Map();
+  for (const card of allCards) {
+    if ((card.dueAt || 0) <= now && (!filter || filter.has(card.id))) byId.set(card.id, card);
+  }
+
+  // DS preparation adds a controlled daily quota of not-yet-reviewed cards.
+  // A card reviewed today is never re-injected as an exam-prep card that day.
+  const todayStart = localDayStart(now);
+  let examPrepAdded = 0;
+  const upcoming = [...examPlans]
+    .filter(plan => plan.date && new Date(`${plan.date}T23:59:59`).getTime() >= now)
+    .sort((a, b) => a.date.localeCompare(b.date));
+
+  for (const plan of upcoming) {
+    if (examPrepAdded >= EXAM_PREP_DAILY_LIMIT) break;
+    const scoped = scopeCards(plan.scopes || []);
+    if (!scoped.length) continue;
+    const daysLeft = Math.max(1, Math.ceil((new Date(`${plan.date}T23:59:59`).getTime() - now) / DAY));
+    const alreadyCoveredToday = scoped.filter(card => (card.lastReviewedAt || 0) >= todayStart || byId.has(card.id)).length;
+    const dailyTarget = Math.ceil(scoped.length / daysLeft);
+    const needed = Math.min(EXAM_PREP_DAILY_LIMIT - examPrepAdded, Math.max(0, dailyTarget - alreadyCoveredToday));
+    if (!needed) continue;
+
+    const candidates = scoped
+      .filter(card => !byId.has(card.id) && (card.dueAt || 0) > now && (card.lastReviewedAt || 0) < todayStart)
+      .sort((a, b) => {
+        const priority = card => (Number(card.fsrsDifficulty || 5) * 2) + (Number(card.lapses || 0) * 1.5) - Math.log1p(Number(card.fsrsStability || 0.3));
+        return priority(b) - priority(a) || (a.dueAt || 0) - (b.dueAt || 0);
+      });
+    for (const card of candidates.slice(0, needed)) {
+      byId.set(card.id, card);
+      examPrepAdded++;
     }
   }
-  return due.sort((a,b)=>(a.dueAt||0)-(b.dueAt||0));
+
+  return [...byId.values()].sort((a, b) => (a.dueAt || 0) - (b.dueAt || 0));
 }
 
 function updateNavCount() {
@@ -216,6 +257,7 @@ function setView(nextView) {
   if (nextView !== 'review') window.__flashReviewFilter = null;
   if (nextView === 'review') {
     reviewSetup = true; reviewMode = 'spaced';
+    reviewOrder = []; activeReviewCardId = null;
     window.__flashReviewFilter = null;
     const due = getDueCards();
     reviewSession = { reviewed: 0, total: due.length };
@@ -287,9 +329,10 @@ function render() {
 
 function renderHome() {
   const due = getDueCards();
-  const exam = examPlan?.date ? ` · DS le ${new Date(examPlan.date+'T12:00:00').toLocaleDateString('fr-FR')}` : '';
+  const nextExam = [...examPlans].filter(plan => new Date(`${plan.date}T23:59:59`).getTime() >= Date.now()).sort((a,b)=>a.date.localeCompare(b.date))[0];
+  const exam = nextExam ? ` · DS le ${new Date(nextExam.date+'T12:00:00').toLocaleDateString('fr-FR')}` : '';
   main.innerHTML = `<div class="page-heading"><div><div class="eyebrow">TON ESPACE DE RÉVISION</div><h1>FLASH.</h1><p class="subtitle">${esc(fullDateLabel())}${esc(exam)}</p></div></div>
-    <section class="hero-card hero-card-large"><div class="hero-top"><span class="hero-label">Pile du moment</span><span class="hero-date">Toutes matières confondues</span></div>
+    <section class="hero-card hero-card-large" role="button" tabindex="0" data-action="start-review"><div class="hero-top"><span class="hero-label">Pile du moment</span><span class="hero-date">Toutes matières confondues</span></div>
     <div class="hero-number">${due.length}</div><div class="hero-caption">${due.length===1?'carte à réviser':'cartes à réviser'}</div>
     <div class="hero-footer"><span class="hero-meta">${allCards.length} cartes · ${allDecks.length} chapitres</span><button class="primary-button" data-action="start-review" ${due.length?'':'disabled'}>Commencer →</button></div></section>`;
 }
@@ -300,92 +343,216 @@ function deckRowHTML(deck) {
   return `<button class="deck-card deck-card-button" data-action="open-deck" data-id="${esc(deck.id)}"><div class="deck-symbol">▤</div><div class="deck-info"><strong>${esc(deck.chapter || 'Sans chapitre')}</strong><small>${esc(deck.subject)} · ${cards.length} cartes</small></div><span class="deck-due">${due ? `${due} dues` : 'À jour'}</span></button>`;
 }
 
+function renderScopePicker(prefix) {
+  const subjects = [...new Set(allDecks.map(deck => deck.subject || 'Sans matière'))].sort((a,b)=>a.localeCompare(b,'fr'));
+  if (!subjects.length) return `<p class="inline-note">Ajoute d'abord des cartes dans ta bibliothèque.</p>`;
+  return `<div class="scope-picker" id="${prefix}-scope-picker">${subjects.map(subject => {
+    const decks = allDecks.filter(deck => (deck.subject || 'Sans matière') === subject).sort((a,b)=>(a.chapter||'').localeCompare(b.chapter||'','fr'));
+    return `<section class="scope-subject"><label class="scope-matter"><input type="checkbox" data-scope-subject="${esc(subject)}"><span><strong>${esc(subject)}</strong><small>Matière entière</small></span></label><details class="scope-chapter-details"><summary>Choisir parmi ${decks.length} chapitre(s)</summary><div class="scope-chapters">${decks.map(deck=>`<label class="scope-chapter"><input type="checkbox" data-scope-chapter="${esc(deck.id)}"><span>${esc(deck.chapter || 'Sans chapitre')}</span></label>`).join('')}</div></details></section>`;
+  }).join('')}</div>`;
+}
+
+function collectScopes(prefix) {
+  const root = document.getElementById(`${prefix}-scope-picker`);
+  if (!root) return [];
+  const scopes = [];
+  root.querySelectorAll('.scope-subject').forEach(group => {
+    const whole = group.querySelector('[data-scope-subject]');
+    const chapters = [...group.querySelectorAll('[data-scope-chapter]:checked')].map(input => input.dataset.scopeChapter);
+    if (whole?.checked) scopes.push({ subject: whole.dataset.scopeSubject, chapters: [] });
+    else if (chapters.length) {
+      const subject = group.querySelector('[data-scope-subject]')?.dataset.scopeSubject || '';
+      const total = group.querySelectorAll('[data-scope-chapter]').length;
+      scopes.push({ subject, chapters: chapters.length === total ? [] : chapters });
+    }
+  });
+  return scopes;
+}
+
+function scopeLabel(scopes) {
+  if (!scopes?.length) return 'Toutes les matières';
+  return scopes.map(scope => {
+    if (!scope.chapters?.length) return `${scope.subject} (matière entière)`;
+    const names = scope.chapters.map(id => getDeck(id)?.chapter).filter(Boolean);
+    return `${scope.subject} (${names.join(', ')})`;
+  }).join(' · ');
+}
+
+function renderExamList() {
+  const upcoming = examPlans.filter(plan => plan.date >= localDateInputValue());
+  if (!upcoming.length) return `<div class="empty-exams"><p>Aucun DS à venir pour le moment.</p></div>`;
+  return [...upcoming].sort((a,b)=>a.date.localeCompare(b.date)).map(plan => {
+    const left = Math.ceil((new Date(`${plan.date}T23:59:59`).getTime() - Date.now()) / DAY);
+    const status = left < 0 ? 'Passé' : left === 0 ? "Aujourd'hui" : `J-${left}`;
+    return `<article class="exam-item"><div class="exam-item-date"><strong>${new Date(plan.date+'T12:00:00').toLocaleDateString('fr-FR',{day:'2-digit',month:'short'})}</strong><small>${status}</small></div><div class="exam-item-info"><strong>${esc(plan.title || 'Devoir surveillé')}</strong><small>${esc(scopeLabel(plan.scopes))}</small></div><button class="mini-button exam-delete" data-action="delete-exam" data-id="${esc(plan.id)}" aria-label="Supprimer ce DS">×</button></article>`;
+  }).join('');
+}
+
 function renderReview() {
   if (reviewSetup) {
-    const subjects=[...new Set(allDecks.map(d=>d.subject))].sort();
-    const opts=subjects.map(x=>`<option value="subject:${esc(x)}">${esc(x)} — matière entière</option>`).join('')+allDecks.map(d=>`<option value="deck:${esc(d.id)}">${esc(d.subject)} · ${esc(d.chapter)}</option>`).join('');
-    main.innerHTML=`<div class="page-heading"><div><div class="eyebrow">RÉVISIONS</div><h1>Pile du moment.</h1><p class="subtitle">Révisions espacées et préparation des contrôles.</p></div></div>
-    <section class="form-card exam-panel"><div class="section-head"><h2>Prochain DS</h2><span class="eyebrow">ÉCHÉANCE</span></div>
-      <div class="field"><label for="exam-date">Date du DS</label><input id="exam-date" type="date" value="${esc(examPlan?.date||'')}"></div>
-      <div class="field"><label for="exam-scope">Portée du DS</label><select id="exam-scope"><option value="all">Toutes les matières</option>${opts}</select></div>
-      <div class="form-actions"><button class="primary-button" data-action="save-exam">Enregistrer</button><button class="secondary-button" data-action="clear-exam">Effacer</button></div>
-      <p class="inline-note">À l'approche du DS, les cartes concernées seront ajoutées en avance à la pile du moment. Leur historique reste conservé.</p></section>
-    <section class="section"><h2>Révision espacée</h2><button class="hero-card review-launch" data-action="start-spaced"><strong>Commencer la pile du moment</strong><span>Cartes dues, ordre mélangé entre matières →</span></button></section>
-    <section class="section"><h2>Révision blanche</h2><div class="form-card"><p class="inline-note">Choisis un chapitre ou une matière. Les cartes ratées reviennent en bas de la pile. Aucun coefficient ni échéance ne change.</p>
-      <div class="field"><label for="white-scope">Périmètre</label><select id="white-scope"><option value="all">Toutes les matières</option>${opts}</select></div>
+    main.innerHTML=`<div class="page-heading"><div><div class="eyebrow">RÉVISIONS</div><h1>Pile du moment.</h1><p class="subtitle">Des mini-sessions espacées, adaptées à tes prochains contrôles.</p></div></div>
+    <section class="form-card exam-panel"><div class="section-head"><h2>Programmer un DS</h2><span class="eyebrow">ÉCHÉANCE</span></div>
+      <div class="field exam-date-field"><label for="exam-date">Date du DS</label><input id="exam-date" type="date" min="${localDateInputValue()}" value=""></div>
+      <div class="field"><label>Matières et chapitres concernés</label><p class="inline-note">Coche une matière pour tout inclure, ou sélectionne seulement certains chapitres. Tu peux combiner plusieurs matières. Ne rien cocher inclut toutes les matières.</p>${renderScopePicker('exam')}</div>
+      <button class="primary-button" data-action="save-exam">Ajouter ce DS</button>
+      <p class="inline-note">Chaque carte concernée est programmée en avance au fil des jours. Une même carte n'est pas ajoutée plusieurs fois le même jour au titre du DS.</p></section>
+    <section class="section"><div class="section-head"><h2>DS à venir</h2><span class="eyebrow">SUIVI</span></div><div class="exam-list">${renderExamList()}</div></section>
+    <section class="section"><h2>Révision espacée</h2><button class="hero-card review-launch" data-action="start-spaced"><strong>Commencer la pile du moment</strong><span>${getDueCards().length} cartes disponibles · mini-sessions de ${REVIEW_BATCH_SIZE}</span></button></section>
+    <section class="section"><h2>Révision blanche</h2><div class="form-card"><p class="inline-note">Choisis librement plusieurs matières et chapitres. Une matière cochée sans chapitre sélectionné inclut toute la matière ; ne rien cocher inclut toutes les matières. Les cartes ratées reviennent en fin de pile, sans modifier leur planification.</p>
+      <div class="field"><label>Matières et chapitres</label>${renderScopePicker('white')}</div>
       <button class="primary-button" data-action="start-white">Lancer la révision blanche</button></div></section>`;
-    if(examPlan?.scope){const sel=document.getElementById('exam-scope');if(sel)sel.value=examPlan.scope;}
     return;
   }
   if(reviewMode==='white') return renderWhiteReview();
-  const due=getDueCards().filter(c=>reviewOrder.includes(c.id)).sort((a,b)=>reviewOrder.indexOf(a.id)-reviewOrder.indexOf(b.id));
-  const card=due.find(c=>c.id===activeReviewCardId)||due[0];
-  if(!card){main.innerHTML=`<div class="page-heading"><div><div class="eyebrow">PILE DU MOMENT</div><h1>Tout est à jour.</h1></div></div><div class="empty-state"><p>Tu as terminé les cartes dues.</p><button class="primary-button" data-action="review-setup">Retour</button></div>`;return;}
-  activeReviewCardId=card.id; const deck=getDeck(card.deckId);
+  const queue = reviewOrder.map(id => allCards.find(card=>card.id===id)).filter(Boolean);
+  const card = queue[0] || null;
+  if(!card){
+    const remaining = getDueCards().length;
+    main.innerHTML=`<div class="page-heading"><div><div class="eyebrow">PILE DU MOMENT</div><h1>Mini-session terminée.</h1><p class="subtitle">${reviewSession.reviewed} carte(s) travaillée(s) pendant cette session.</p></div></div><div class="empty-state"><p>${remaining ? `${remaining} carte(s) restent disponibles. Fais une pause, puis lance une autre mini-session.` : 'Tu as terminé les cartes prévues pour le moment.'}</p>${remaining?`<button class="primary-button" data-action="continue-spaced">Nouvelle mini-session →</button>`:''}<button class="secondary-button" data-action="review-setup">Retour aux révisions</button></div>`;
+    return;
+  }
+  activeReviewCardId=card.id;
+  const deck=getDeck(card.deckId);
+  const total=reviewSession.total||queue.length;
   main.innerHTML=`<div class="page-heading"><div><div class="eyebrow">PILE DU MOMENT</div><h1>À toi de jouer.</h1><p class="subtitle">${esc(deck?deck.subject+' · '+deck.chapter:'')}</p></div><button class="ghost-button" data-action="review-setup">Quitter</button></div>
-  <div class="review-progress"><span>${due.length} restantes</span><div class="progress-track"><div class="progress-fill" style="width:${Math.round(100*(reviewSession.total-due.length)/Math.max(1,reviewSession.total))}%"></div></div><span>${reviewSession.total-due.length}/${reviewSession.total}</span></div>
-  <div class="card-stack"><article class="flashcard"><div class="card-meta"><span class="card-tag">${esc(deck?deck.subject+' · '+deck.chapter:'')}</span><span>${card.repetitions||0} réussite(s)</span></div><div class="card-side-label">QUESTION</div>${cardSideHTML(card,'question')}${reviewRevealed?`<hr class="separator"><div class="card-side-label">RÉPONSE</div>${cardSideHTML(card,'answer')}`:''}</article></div>
+  <div class="review-progress"><span>${queue.length} dans cette session</span><div class="progress-track"><div class="progress-fill" style="width:${Math.round(100*(reviewSession.reviewed)/Math.max(1,total))}%"></div></div><span>${reviewSession.reviewed}/${total}</span></div>
+  <div class="card-stack"><article class="flashcard"><div class="card-meta"><span class="card-tag">${esc(deck?deck.subject+' · '+deck.chapter:'')}</span><span>${card.totalReviews||0} révision(s)</span></div><div class="card-side-label">QUESTION</div>${cardSideHTML(card,'question')}${reviewRevealed?`<hr class="separator"><div class="card-side-label">RÉPONSE</div>${cardSideHTML(card,'answer')}`:''}</article></div>
   ${reviewRevealed?`<div class="rating-grid"><button class="rating-button again" data-action="rate" data-rating="again"><strong>Encore</strong><small>10 min</small></button><button class="rating-button hard" data-action="rate" data-rating="hard"><strong>Difficile</strong><small>${nextIntervalPreview(card,'hard')}</small></button><button class="rating-button good" data-action="rate" data-rating="good"><strong>Bien</strong><small>${nextIntervalPreview(card,'good')}</small></button><button class="rating-button easy" data-action="rate" data-rating="easy"><strong>Facile</strong><small>${nextIntervalPreview(card,'easy')}</small></button></div>`:`<button class="primary-button reveal-button" data-action="reveal">Afficher la réponse ↓</button>`}`;
 }
 
-function scopeCards(scope){
-  if(!scope||scope==='all')return [...allCards];
-  if(scope.startsWith('deck:'))return allCards.filter(c=>c.deckId===scope.slice(5));
-  if(scope.startsWith('subject:'))return allCards.filter(c=>getDeck(c.deckId)?.subject===scope.slice(8));
-  return [...allCards];
+function scopeCards(scopes){
+  if(!scopes || scopes==='all' || (Array.isArray(scopes) && scopes.length===0)) return [...allCards];
+  if(typeof scopes==='string'){
+    if(scopes.startsWith('deck:')) return allCards.filter(card=>card.deckId===scopes.slice(5));
+    if(scopes.startsWith('subject:')) return allCards.filter(card=>getDeck(card.deckId)?.subject===scopes.slice(8));
+    return [...allCards];
+  }
+  return allCards.filter(card=>{
+    const deck=getDeck(card.deckId); if(!deck) return false;
+    return scopes.some(scope=>scope.subject===(deck.subject || 'Sans matière') && (!scope.chapters?.length || scope.chapters.includes(deck.id)));
+  });
 }
 function shuffleCards(list){const a=[...list];for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a;}
+
+function startSpacedSession() {
+  const available = shuffleCards(getDueCards()).slice(0, REVIEW_BATCH_SIZE);
+  reviewOrder = available.map(card=>card.id);
+  activeReviewCardId = reviewOrder[0] || null;
+  reviewSession = { reviewed: 0, total: available.length };
+  reviewMode = 'spaced'; reviewSetup = false; reviewRevealed = false;
+  renderReview();
+  if (!available.length) showToast('Aucune carte à réviser pour le moment.');
+}
+
+function normalizeLegacyExam(oldPlan) {
+  if (!oldPlan?.date) return [];
+  let scopes=[];
+  if(oldPlan.scope?.startsWith('subject:')) scopes=[{subject:oldPlan.scope.slice(8),chapters:[]}];
+  else if(oldPlan.scope?.startsWith('deck:')) {
+    const deck=getDeck(oldPlan.scope.slice(5));
+    if(deck) scopes=[{subject:deck.subject,chapters:[deck.id]}];
+  }
+  return [{id:uid(),date:oldPlan.date,title:'Devoir surveillé',scopes}];
+}
+
 function renderWhiteReview(){
  const card=allCards.find(c=>c.id===whiteSession.currentId);
  if(!card){const missed=[...new Set(whiteSession.failed)];main.innerHTML=`<div class="page-heading"><div><div class="eyebrow">RÉVISION BLANCHE</div><h1>Session terminée.</h1><p class="subtitle">Aucune échéance ni aucun coefficient n'a été modifié.</p></div></div><div class="form-card"><div class="stats-row"><strong>Réponses tentées</strong><span>${whiteSession.attempted}</span></div><div class="stats-row"><strong>Cartes ratées au moins une fois</strong><span>${missed.length}</span></div>${missed.map(id=>{const c=allCards.find(x=>x.id===id);return c?`<p class="inline-note">• ${esc(c.question)}</p>`:''}).join('')}</div><button class="primary-button" data-action="review-setup">Retour</button>`;return;}
- const deck=getDeck(card.deckId);main.innerHTML=`<div class="page-heading"><div><div class="eyebrow">RÉVISION BLANCHE</div><h1>Sans pression.</h1><p class="subtitle">${whiteSession.queue.length} cartes dans la boucle</p></div><button class="ghost-button" data-action="review-setup">Quitter</button></div><div class="card-stack"><article class="flashcard"><div class="card-meta"><span class="card-tag">${esc(deck?deck.subject+' · '+deck.chapter:'')}</span><span>Entraînement</span></div><div class="card-side-label">QUESTION</div>${cardSideHTML(card,'question')}${reviewRevealed?`<hr class="separator"><div class="card-side-label">RÉPONSE</div>${cardSideHTML(card,'answer')}`:''}</article></div>${reviewRevealed?`<div class="rating-grid white-rating"><button class="rating-button again" data-action="white-fail"><strong>Pas réussi</strong><small>Revient en bas</small></button><button class="rating-button good" data-action="white-pass"><strong>Réussi</strong><small>Carte validée</small></button></div>`:`<button class="primary-button reveal-button" data-action="reveal">Afficher la réponse ↓</button>`}`;
+ const deck=getDeck(card.deckId);main.innerHTML=`<div class="page-heading"><div><div class="eyebrow">RÉVISION BLANCHE</div><h1>Sans pression.</h1><p class="subtitle">${whiteSession.queue.length} cartes restantes</p></div><button class="ghost-button" data-action="review-setup">Quitter</button></div><div class="card-stack"><article class="flashcard"><div class="card-meta"><span class="card-tag">${esc(deck?deck.subject+' · '+deck.chapter:'')}</span><span>Entraînement</span></div><div class="card-side-label">QUESTION</div>${cardSideHTML(card,'question')}${reviewRevealed?`<hr class="separator"><div class="card-side-label">RÉPONSE</div>${cardSideHTML(card,'answer')}`:''}</article></div>${reviewRevealed?`<div class="rating-grid white-rating"><button class="rating-button again" data-action="white-fail"><strong>Pas réussi</strong><small>Revient en bas</small></button><button class="rating-button good" data-action="white-pass"><strong>Réussi</strong><small>Carte validée</small></button></div>`:`<button class="primary-button reveal-button" data-action="reveal">Afficher la réponse ↓</button>`}`;
+}
+
+function clamp(value, min, max) { return Math.min(max, Math.max(min, value)); }
+
+function fsrsRetrievability(stability, elapsedDays) {
+  const safeStability=Math.max(0.001,Number(stability)||0.3);
+  return Math.pow(1 + FSRS_FACTOR * Math.max(0,elapsedDays) / safeStability, -FSRS_DECAY);
+}
+
+function fsrsNextState(card, rating, now=Date.now()) {
+  const G = ({again:1,hard:2,good:3,easy:4})[rating];
+  if(!G) throw new Error('Évaluation inconnue.');
+  const w=FSRS_WEIGHTS;
+  const hasState=Number.isFinite(Number(card.fsrsStability)) && Number.isFinite(Number(card.fsrsDifficulty));
+  let stability, difficulty, retrievability=1;
+  if(!hasState){
+    stability=w[G-1];
+    difficulty=clamp(w[4]-Math.exp(w[5]*(G-1))+1,1,10);
+  } else {
+    stability=Math.max(0.001,Number(card.fsrsStability));
+    difficulty=clamp(Number(card.fsrsDifficulty),1,10);
+    const elapsedDays = card.lastReviewedAt
+      ? Math.max(0, Math.round((localDayStart(now)-localDayStart(card.lastReviewedAt))/DAY))
+      : 1;
+    const deltaDifficulty=-w[6]*(G-3);
+    const intermediateDifficulty=difficulty+deltaDifficulty*(10-difficulty)/9;
+    const targetDifficulty=w[4]-Math.exp(w[5]*(4-1))+1;
+    const nextDifficulty=clamp(w[7]*targetDifficulty+(1-w[7])*intermediateDifficulty,1,10);
+
+    if(elapsedDays===0){
+      let multiplier=Math.pow(stability,-w[19])*Math.exp(w[17]*(G-3+w[18]));
+      if(G>=2) multiplier=Math.max(multiplier,1);
+      stability*=multiplier;
+    } else {
+      retrievability=fsrsRetrievability(stability,elapsedDays);
+      if(G===1){
+        const postLapse=w[11]*Math.pow(difficulty,-w[12])*(Math.pow(stability+1,w[13])-1)*Math.exp(w[14]*(1-retrievability));
+        const shortTermCap=stability*Math.exp(-w[17]*w[18]);
+        stability=Math.min(postLapse,shortTermCap);
+      } else {
+        const gradeFactor=G===2?w[15]:(G===4?w[16]:1);
+        stability=stability*(1+(Math.exp(w[8])*(11-difficulty)*Math.pow(stability,-w[9])*(Math.exp(w[10]*(1-retrievability))-1)*gradeFactor));
+      }
+    }
+    difficulty=nextDifficulty;
+  }
+  stability=clamp(Number.isFinite(stability)?stability:0.1,0.001,36500);
+  return {stability,difficulty,retrievability,intervalDays:stability};
+}
+
+function intervalLabel(days) {
+  if(days<1) return `${Math.max(1,Math.round(days*24))} h`;
+  if(days<30) return `${Math.max(1,Math.round(days))} j`;
+  if(days<365) return `${Math.round(days/30)} mois`;
+  return `${(days/365).toFixed(1).replace('.',',')} an(s)`;
 }
 
 function nextIntervalPreview(card, rating) {
-  if ((card.repetitions || 0) === 0) return rating === 'easy' ? '4 jours' : '1 jour';
-  if ((card.repetitions || 0) === 1) return rating === 'hard' ? '2 jours' : rating === 'easy' ? '5 jours' : '3 jours';
-  const factor = Number(card.easeFactor || 2.5);
-  const interval = Number(card.interval || 1);
-  const days = rating === 'hard' ? Math.max(1, Math.round(interval * 1.2)) : rating === 'easy' ? Math.max(1, Math.round(interval * factor * 1.3)) : Math.max(1, Math.round(interval * factor));
-  return `${days} j`;
+  if(rating==='again') return '10 min';
+  const next=fsrsNextState(card,rating);
+  const days=(next.stability/FSRS_FACTOR)*(Math.pow(FSRS_TARGET_RETENTION,-1/FSRS_DECAY)-1);
+  return intervalLabel(Math.max(1,Math.round(days))/1);
 }
 
 async function rateCurrentCard(rating) {
-  const card = getDueCards().find(c => c.id === activeReviewCardId) || getDueCards()[0];
-  if (!card) return;
-  const now = Date.now();
-  card.lastReviewedAt = now;
-  card.totalReviews = (card.totalReviews || 0) + 1;
-  const previousReps = card.repetitions || 0;
-  let ease = Number(card.easeFactor || 2.5);
-
-  if (rating === 'again') {
-    card.repetitions = 0;
-    card.lapses = (card.lapses || 0) + 1;
-    card.interval = 0;
-    card.easeFactor = Math.max(1.3, ease - 0.2);
-    card.dueAt = now + 10 * 60 * 1000;
+  const card = allCards.find(item=>item.id===activeReviewCardId);
+  if (!card || !reviewOrder.includes(card.id)) return;
+  const now=Date.now();
+  const next=fsrsNextState(card,rating,now);
+  card.fsrsStability=next.stability;
+  card.fsrsDifficulty=next.difficulty;
+  card.memoryModel='FSRS-6';
+  card.lastReviewedAt=now;
+  card.totalReviews=(card.totalReviews||0)+1;
+  if(rating==='again'){
+    card.lapses=(card.lapses||0)+1;
+    card.repetitions=0;
+    card.interval=0;
+    card.dueAt=now+10*60*1000;
   } else {
-    const quality = rating === 'hard' ? 3 : rating === 'good' ? 4 : 5;
-    const difference = 5 - quality;
-    ease = Math.max(1.3, ease + (0.1 - difference * (0.08 + difference * 0.02)));
-    card.easeFactor = Number(ease.toFixed(2));
-    let nextDays;
-    if (previousReps === 0) nextDays = rating === 'easy' ? 4 : 1;
-    else if (previousReps === 1) nextDays = rating === 'hard' ? 2 : rating === 'easy' ? 5 : 3;
-    else if (rating === 'hard') nextDays = Math.max(1, Math.round((card.interval || 1) * 1.2));
-    else if (rating === 'easy') nextDays = Math.max(1, Math.round((card.interval || 1) * ease * 1.3));
-    else nextDays = Math.max(1, Math.round((card.interval || 1) * ease));
-    card.interval = nextDays;
-    card.repetitions = previousReps + 1;
-    card.dueAt = now + nextDays * DAY;
+    const intervalDays=(next.stability/FSRS_FACTOR)*(Math.pow(FSRS_TARGET_RETENTION,-1/FSRS_DECAY)-1);
+    const wholeDays=Math.max(1,Math.round(intervalDays));
+    card.interval=wholeDays;
+    card.repetitions=(card.repetitions||0)+1;
+    card.dueAt=now+wholeDays*DAY;
   }
-  await dbPut('cards', card);
-  reviewSession.reviewed += 1;
+  await dbPut('cards',card);
+  reviewOrder=reviewOrder.filter(id=>id!==card.id);
+  reviewSession.reviewed+=1;
+  activeReviewCardId=reviewOrder[0]||null;
   await refreshData();
-  reviewRevealed = false;
+  reviewRevealed=false;
   renderReview();
-  showToast(rating === 'again' ? 'Carte à revoir dans 10 minutes.' : `Prochaine révision : ${dateLabel(card.dueAt)}.`);
+  showToast(rating==='again'?'Carte à revoir dans 10 minutes.':`Prochaine révision : ${dateLabel(card.dueAt)}.`);
 }
 
 function renderLibrary(){
@@ -454,7 +621,7 @@ function renderBulkForm(selectedDeck) {
   const example = `#FLASHCARDS:3\n#SUBJECT: Physique-chimie\n#CHAPTER: Les ondes\n##CARD\nQ: Qu'est-ce qu'une onde mécanique ?\nA: La propagation d'une perturbation dans un milieu matériel, sans transport global de matière.\nTAGS: définition; cours\n##CARD\nQ: ...\nA: ...`;
   const prefill = subject || chapter ? `#FLASHCARDS:3\n#SUBJECT: ${subject || 'Matière'}\n#CHAPTER: ${chapter || 'Chapitre'}\n\n` : '';
   return `<form id="bulk-card-form" class="form-card">
-    <div class="field"><label for="bulk-text">Flashcards au format FLASH v3</label><textarea class="large" id="bulk-text" name="bulkText" required placeholder="${esc(example)}">${esc(prefill)}</textarea><small>Colle ici la sortie de ton IA. Les champs Q et A peuvent contenir plusieurs lignes.</small></div>
+    <div class="field"><label for="bulk-text">Flashcards au format FLASH v3 (compatible FLASH 4)</label><textarea class="large" id="bulk-text" name="bulkText" required placeholder="${esc(example)}">${esc(prefill)}</textarea><small>Colle ici la sortie de ton IA. Les champs Q et A peuvent contenir plusieurs lignes.</small></div>
     <div class="format-box"><div style="display:flex;align-items:center;justify-content:space-between;gap:9px"><strong style="font-size:11px">Format standard FLASH v3</strong><button class="section-link" type="button" data-action="copy-format">Copier le prompt IA</button></div><pre>#FLASHCARDS:3
 #SUBJECT: Matière
 #CHAPTER: Chapitre
@@ -638,7 +805,7 @@ async function renderSettings() {
       <div class="form-actions"><button class="secondary-button" data-action="verify-storage">Vérifier le stockage</button></div></div>
     </section>
     <section class="section settings-section"><div class="section-head"><h2>Sauvegardes</h2></div><div class="form-card"><p class="inline-note">La sauvegarde inclut les cartes, leur progression et les fichiers audio, images et vidéos. Conserve le fichier exporté dans l'app Fichiers ou sur un autre support.</p><div class="form-actions" style="margin-top:15px"><button class="primary-button" data-action="export-backup">Exporter ma sauvegarde</button><button class="secondary-button" data-action="import-backup">Importer une sauvegarde</button></div></div></section>
-    <section class="section settings-section"><div class="section-head"><h2>À propos</h2></div><div class="form-card"><div class="stats-row"><span>Version</span><strong>FLASH 2.0</strong></div><div class="stats-row"><span>Algorithme</span><strong>SM-2 simplifié</strong></div><div class="stats-row"><span>Mode hors ligne</span><strong style="color:var(--green)">Disponible après installation</strong></div><div class="stats-row" style="border:0"><span>Serveur de données</span><strong>Aucun</strong></div></div></section>
+    <section class="section settings-section"><div class="section-head"><h2>À propos</h2></div><div class="form-card"><div class="stats-row"><span>Version</span><strong>FLASH 4.0</strong></div><div class="stats-row"><span>Algorithme</span><strong>FSRS-6 · rétention cible 90 %</strong></div><div class="stats-row"><span>Mode hors ligne</span><strong style="color:var(--green)">Disponible après installation</strong></div><div class="stats-row" style="border:0"><span>Serveur de données</span><strong>Aucun</strong></div></div></section>
     <section class="section"><button class="danger-button" data-action="erase-all">Supprimer toutes mes données</button></section>`;
 }
 
@@ -764,6 +931,16 @@ async function copyPrompt() {
   }
 }
 
+main.addEventListener('change', (event) => {
+  const input=event.target;
+  if(input.matches('[data-scope-subject]') && input.checked){
+    input.closest('.scope-subject')?.querySelectorAll('[data-scope-chapter]').forEach(chapter=>chapter.checked=false);
+  } else if(input.matches('[data-scope-chapter]') && input.checked){
+    const parent=input.closest('.scope-subject')?.querySelector('[data-scope-subject]');
+    if(parent) parent.checked=false;
+  }
+});
+
 main.addEventListener('click', async (event) => {
   const viewButton = event.target.closest('[data-view]');
   if (viewButton) { setView(viewButton.dataset.view); return; }
@@ -771,12 +948,13 @@ main.addEventListener('click', async (event) => {
   if (!button) return;
   const action = button.dataset.action;
   try {
-    if (action === 'start-review' || action === 'review-setup') { reviewMode='spaced';reviewSetup=true;window.__flashReviewFilter=null;reviewRevealed=false;view='review';renderReview();document.querySelectorAll('.nav-item').forEach(b=>b.classList.toggle('active',b.dataset.view==='review')); }
+    if (action === 'start-review') { window.__flashReviewFilter=null; view='review'; document.querySelectorAll('.nav-item').forEach(b=>b.classList.toggle('active',b.dataset.view==='review')); startSpacedSession(); }
+    else if (action === 'review-setup') { reviewMode='spaced';reviewSetup=true;window.__flashReviewFilter=null;reviewRevealed=false;reviewOrder=[];activeReviewCardId=null;view='review';renderReview();document.querySelectorAll('.nav-item').forEach(b=>b.classList.toggle('active',b.dataset.view==='review')); }
     else if(action==='toggle-subject'){const sub=button.dataset.subject;expandedSubjects.has(sub)?expandedSubjects.delete(sub):expandedSubjects.add(sub);renderLibrary();}
-    else if(action==='save-exam'){const date=document.getElementById('exam-date')?.value||'';const scope=document.getElementById('exam-scope')?.value||'all';examPlan=date?{date,scope}:null;await dbPut('settings',{key:'examPlan',value:examPlan});showToast('Date du DS enregistrée.');renderReview();}
-    else if(action==='clear-exam'){examPlan=null;await dbPut('settings',{key:'examPlan',value:null});showToast('DS effacé.');renderReview();}
-    else if(action==='start-spaced'){reviewMode='spaced';reviewSetup=false;const due=shuffleCards(getDueCards());reviewOrder=due.map(c=>c.id);activeReviewCardId=reviewOrder[0]||null;reviewSession={reviewed:0,total:due.length};reviewRevealed=false;renderReview();}
-    else if(action==='start-white'){const scope=document.getElementById('white-scope')?.value||'all';const queue=shuffleCards(scopeCards(scope));if(!queue.length)return showToast('Aucune carte dans ce périmètre.');whiteSession={queue:queue.map(c=>c.id),currentId:queue[0].id,attempted:0,failed:[]};reviewMode='white';reviewSetup=false;reviewRevealed=false;renderReview();}
+    else if(action==='save-exam'){const date=document.getElementById('exam-date')?.value||'';if(!date)return showToast('Choisis une date pour ce DS.');if(date<localDateInputValue())return showToast('La date du DS doit être aujourd’hui ou dans le futur.');const scopes=collectScopes('exam');const plan={id:uid(),date,title:'Devoir surveillé',scopes};examPlans.push(plan);await dbPut('settings',{key:'examPlans',value:examPlans});showToast('DS ajouté au suivi.');renderReview();}
+    else if(action==='delete-exam'){examPlans=examPlans.filter(plan=>plan.id!==button.dataset.id);await dbPut('settings',{key:'examPlans',value:examPlans});showToast('DS supprimé.');renderReview();}
+    else if(action==='start-spaced'||action==='continue-spaced'){startSpacedSession();}
+    else if(action==='start-white'){const scope=collectScopes('white');const queue=shuffleCards(scopeCards(scope));if(!queue.length)return showToast('Aucune carte dans ce périmètre.');whiteSession={queue:queue.map(c=>c.id),currentId:queue[0].id,attempted:0,failed:[]};reviewMode='white';reviewSetup=false;reviewRevealed=false;renderReview();}
     else if(action==='white-fail'){whiteSession.failed.push(whiteSession.currentId);whiteSession.attempted++;const id=whiteSession.queue.shift();whiteSession.queue.push(id);whiteSession.currentId=whiteSession.queue[0]||null;reviewRevealed=false;renderWhiteReview();}
     else if(action==='white-pass'){whiteSession.attempted++;whiteSession.queue.shift();whiteSession.currentId=whiteSession.queue[0]||null;reviewRevealed=false;renderWhiteReview();}
     else if (action === 'reveal') { reviewRevealed = true; renderReview(); }
@@ -825,7 +1003,9 @@ window.addEventListener('offline', updateConnectionState);
 async function init() {
   try {
     await refreshData();
-    const savedExam = await dbGet('settings', 'examPlan'); examPlan = savedExam?.value || null;
+    const savedPlans = await dbGet('settings', 'examPlans');
+    if (Array.isArray(savedPlans?.value)) examPlans = savedPlans.value;
+    else { const legacy = await dbGet('settings', 'examPlan'); examPlans = normalizeLegacyExam(legacy?.value); if (examPlans.length) await dbPut('settings',{key:'examPlans',value:examPlans}); }
     updateConnectionState();
     render();
     if ('serviceWorker' in navigator && location.protocol === 'https:') {
