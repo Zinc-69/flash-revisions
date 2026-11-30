@@ -1,71 +1,59 @@
-# FLASH 6.2.0 — Guide d'installation et de mise à jour
+# FLASH 6.3.0 — Guide d'installation et de mise à jour
 
-## Avant toute chose : sauvegarder la V5
+## 1. Sauvegarder la V5 / V6.2
 
-Sur l'application FLASH actuellement installée :
-1. Ouvre **Paramètres**.
-2. Appuie sur **Exporter ma sauvegarde**.
-3. Enregistre le fichier JSON dans l'app **Fichiers** de l'iPhone et/ou sur ton PC.
+Dans FLASH : **Paramètres → Exporter ma sauvegarde**. Enregistre le JSON dans Fichiers sur l'iPhone et/ou sur ton PC. Ne supprime pas les données Safari.
 
-Ne supprime pas l'ancienne application ni les données Safari. La nouvelle version utilise la même base locale sur la même adresse GitHub Pages et réalise une mise à niveau IndexedDB, mais une sauvegarde préalable reste indispensable.
+## 2. Préparer l'archive sous Windows 11
 
-## 1. Préparer les fichiers sur Windows 11
-
-1. Télécharge `FLASH-iPhone-PWA-v6.2.zip`.
+1. Télécharge `FLASH-iPhone-PWA-v6.3.0.zip`.
 2. Clic droit → **Extraire tout…**.
-3. Ouvre le dossier extrait. Tu dois voir directement `index.html`, `app.js`, `fsrs6.js`, `styles.css`, `sw.js`, `manifest.webmanifest` et le dossier `icons`.
+3. Vérifie que `index.html`, `app.js`, `fsrs6.js`, `styles.css`, `sw.js`, `manifest.webmanifest`, `icons/` et `vendor/mathjax/` sont à la racine du dossier extrait.
+4. Ne publie pas le ZIP lui-même et ne place pas le contenu dans un sous-dossier supplémentaire.
 
-Ne publie pas le ZIP lui-même et ne place pas les fichiers dans un sous-dossier supplémentaire.
+## 3. Remplacer les fichiers sur GitHub Pages
 
-## 2. Remplacer les fichiers sur GitHub Pages
+1. Ouvre le dépôt GitHub qui héberge FLASH.
+2. Remplace les fichiers du site à la racine par **tout le contenu** de l'archive.
+3. Ajoute impérativement `vendor/mathjax/` avec le fichier JavaScript et le dossier de polices. Sans ce dossier, le rendu des formules et le fonctionnement hors ligne ne seront pas complets.
+4. Ajoute `tests/` et les documents Markdown si tu souhaites conserver le projet documenté ; ils ne sont pas requis pour le site.
+5. Enregistre les modifications avec **Commit changes** sur la branche publiée. Conserve la configuration GitHub Pages actuelle.
 
-1. Ouvre le dépôt GitHub qui héberge actuellement FLASH.
-2. Remplace les anciens fichiers à la racine par ceux de l'archive.
-3. Ajoute impérativement `fsrs6.js` : c'est le nouveau moteur de calcul.
-4. Remplace aussi `index.html`, `app.js`, `styles.css`, `sw.js`, `manifest.webmanifest` et le dossier `icons`.
-5. Clique sur **Commit changes** sur la branche publiée (généralement `main`).
-6. Dans Settings → Pages, garde la configuration GitHub Pages déjà utilisée (branche et dossier racine actuels).
+## 4. Actualiser l'iPhone
 
-Le contenu du dossier `tests/` et les fichiers Markdown servent à la vérification et à la documentation ; ils ne sont pas requis pour le site.
+1. Ouvre l'URL GitHub Pages habituelle dans Safari avec Internet activé.
+2. Recharge la page et attends que les fichiers se chargent.
+3. Ferme l'application web, puis relance l'icône FLASH sur l'écran d'accueil.
+4. Ouvre **Paramètres → À propos** et vérifie **FLASH 6.3.0**.
+5. Dans Paramètres, lance **Vérifier le stockage**.
 
-## 3. Actualiser l'iPhone
+Le cache Service Worker a changé vers `flash-pwa-v6.3.0`. Il remplace l'ancien cache à l'activation du nouveau Service Worker. Si l'ancienne version reste visible, rouvre l'URL Safari et recharge ; ne supprime pas les données du site pour forcer la mise à jour.
 
-1. Vérifie que le site est publié sur l'URL habituelle.
-2. Ouvre cette URL dans **Safari** avec Internet activé.
-3. Recharge la page et attends que FLASH 6.2 s'affiche.
-4. Ferme Safari puis relance l'icône FLASH sur l'écran d'accueil.
-5. Ouvre Paramètres → À propos et vérifie que la version affichée est **FLASH 6.2**.
+## 5. Données existantes et migration
 
-La version du cache Service Worker a changé (`6.2.0`). Le navigateur doit télécharger les nouveaux fichiers et remplacer son ancien cache. Si l'ancienne version reste affichée, ouvre à nouveau l'URL Safari et recharge ; ne supprime pas immédiatement les données du site, car elles contiennent tes cartes.
+FLASH conserve le nom de base `flash-local-v5` et passe le schéma IndexedDB de 3 à 4. La migration ajoute/vérifie les index du journal de révision sans effacer les cartes, matières, chapitres, médias ni réglages. Garde la même origine et le même chemin GitHub Pages : IndexedDB est lié à l'origine du site. Une sauvegarde préalable reste indispensable.
 
-## 4. Données existantes
+La sauvegarde JSON exporte les cartes, médias, chapitres, journaux, programmes DS et paramètres. L'import accepte les versions historiques documentées dans l'application.
 
-FLASH 6.2 utilise `flash-local-v5`, portée au schéma IndexedDB 3. La mise à niveau conserve les cartes et médias existants de V5 et ajoute un magasin `reviewLogs`. Les révisions réalisées après la mise à jour seront détaillées dans ce journal ; les anciennes statistiques V5 ne peuvent pas être transformées en historique réponse par réponse.
+## 6. Contrôles fonctionnels après installation
 
-La sauvegarde JSON V3 contient désormais les chapitres, cartes, médias, historique, programmes DS et réglages. L'import accepte aussi les anciens formats V1 et V2.
+- Vérifie les matières, chapitres, cartes et médias existants.
+- Dans un chapitre de test, vérifie que le nombre « disponible(s) maintenant » correspond au bouton de révision ; le bouton est désactivé si aucune carte n'est due.
+- Lance une révision et vérifie que les nouvelles cartes proposent bien **Encore, Difficile, Bien et Facile** après affichage de la réponse.
+- Programme un DS de test, vérifie le nombre de cartes du programme et le nombre « à revoir maintenant », puis supprime ce DS.
+- Teste les formules `\(\overline{\mathbb{Z}}_n\)` et `\[\begin{aligned}u_{n+1}&=u_n+r\\v&=\mathrm{m}\cdot\mathrm{s}^{-2}\end{aligned}\]`.
+- Vérifie la création, la modification, la suppression d'une carte, puis l'export d'une nouvelle sauvegarde.
 
-**Important :** ne change pas le domaine ou le chemin de ton site GitHub Pages pendant la mise à jour. IndexedDB est rattaché à l'origine du site ; si l'URL change, le navigateur verra une autre base locale.
+Évite de tester les suppressions de matière/chapitre sur tes vraies données : elles sont définitives et suppriment aussi les cartes, médias et historiques associés.
 
-## 5. Vérifications après installation
+## 7. Zoom automatique iPhone
 
-- Dans Bibliothèque, vérifie la présence de tes matières et chapitres.
-- Ouvre un chapitre et vérifie quelques cartes avec médias.
-- Dans Paramètres, lance **Vérifier le stockage**.
-- Crée un DS de test avec une matière/chapitre, puis supprime-le.
-- Vérifie les boutons « Supprimer le chapitre » et « Supprimer la matière » uniquement sur des données de test : ces suppressions sont définitives.
-- Ouvre une carte en création et touche le champ texte : Safari ne devrait plus zoomer automatiquement. Le zoom manuel de la page reste autorisé.
-- Exporte une sauvegarde de contrôle.
+Safari iOS zoome automatiquement au focus sur certains champs dont la police calculée est inférieure à 16 px. FLASH applique 16 px aux champs éditables sur écrans tactiles/étroits, sans agrandir toute l'interface ni désactiver le zoom manuel de page. Tu n'as normalement aucun réglage iPhone à modifier.
 
-## 6. À propos du zoom iPhone
+## 8. Mode hors ligne
 
-Safari iOS zoome automatiquement au focus sur certains champs dont la police calculée est inférieure à 16 px. FLASH applique 16 px aux champs éditables sur écrans étroits et appareils tactiles, sans agrandir les titres ou tous les textes de l'interface et sans désactiver le zoom de page. Tu n'as normalement aucun réglage iPhone à modifier.
+Après le premier chargement en ligne et l'installation du Service Worker, les fichiers de l'application, MathJax et ses polices sont mis en cache. Les cartes et médias restent dans IndexedDB. Le site GitHub Pages ne reçoit aucune carte ni aucun média. Conserve une sauvegarde externe : effacer les données Safari ou les données du site peut supprimer la base locale.
 
-## 7. Fonctionnement hors ligne
+## 9. Limites honnêtes
 
-Après le premier chargement en ligne et l'installation du Service Worker, l'application peut ouvrir les fichiers mis en cache et utiliser IndexedDB sans connexion. La publication sur GitHub Pages fournit les fichiers statiques ; elle ne reçoit pas les cartes ni les médias.
-
-Conserve une sauvegarde externe : la suppression des données Safari, la perte de l'appareil ou la suppression des données du site peut effacer la base locale.
-
-## 8. Limites à connaître
-
-Le modèle FSRS-6 et les principales transitions de révision sont portés en JavaScript, mais FLASH n'est pas un clone complet de toutes les fonctions avancées d'Anki. L'optimiseur personnalisé n'est pas activé. Le parseur mathématique n'est pas un moteur LaTeX intégral. Enfin, les tests statiques et logiques ne remplacent pas une validation physique de Safari sur ton iPhone ; ce test doit être fait après l'installation.
+Le moteur FSRS-6.6.2 est un port JavaScript des équations et des principales transitions du scheduler Anki. Les poids de référence sont utilisés ; l'optimiseur personnel FSRS n'est pas encore intégré. La parité de toutes les fonctions périphériques d'Anki n'est pas revendiquée. Les tests automatisés sont passés, mais la migration IndexedDB réelle, les médias et l'expérience tactile doivent être confirmés sur ton iPhone.

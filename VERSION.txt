@@ -1,0 +1,5 @@
+FLASH 6.3.0
+IndexedDB schema: 4
+Service Worker cache: flash-pwa-v6.3.0
+FSRS JS model marker: FSRS-6.6.2-JS
+MathJax: 3.2.1 (local)

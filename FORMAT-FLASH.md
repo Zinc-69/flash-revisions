@@ -1,16 +1,16 @@
-# Format FLASH 6.2 — import de flashcards par Lilia / IA
+# Format FLASH 6.3 — import de flashcards par Lilia / IA
 
-Le format s'adresse aux cours de Terminale générale, notamment spécialité mathématiques, mathématiques expertes et physique-chimie. Les réponses Q/A acceptent plusieurs lignes et des expressions LaTeX structurées.
+FLASH accepte les cours complets ou un extrait ciblé. L'IA doit produire des cartes courtes, autonomes, exactes et adaptées à la Terminale générale : spécialité mathématiques, maths expertes et physique-chimie.
 
-## Structure attendue
+## 1. Format d'import
 
 ```text
-#FLASHCARDS:4
+#FLASHCARDS
 #SUBJECT: Mathématiques
 #CHAPTER: Suites numériques
 ##CARD
 Q: Comment définir une suite par récurrence ?
-A: Une suite peut être définie par \(u_0=2\) et \(u_{n+1}=u_n+3\).
+A: Par un terme initial et une relation, par exemple \(u_0=2\) et \(u_{n+1}=u_n+3\).
 TAGS: définition; méthode
 ##CARD
 Q: Quelle est l'unité d'une accélération ?
@@ -18,55 +18,62 @@ A: \(\mathrm{m}\cdot\mathrm{s}^{-2}\), soit le mètre par seconde carrée.
 TAGS: physique; unités
 ```
 
-## Consignes pour Lilia
+- `#SUBJECT` indique la matière ; `#CHAPTER` indique le chapitre.
+- `##CARD` ouvre une nouvelle carte.
+- `Q:` commence la question ; `A:` commence la réponse ; `TAGS:` est facultatif.
+- Les questions et réponses peuvent continuer sur plusieurs lignes.
+- Répète les lignes matière/chapitre quand le groupe change.
+- N'ajoute aucun texte explicatif, tableau ou bloc Markdown autour du format.
 
-1. Respecte le périmètre demandé : cours complet ou parties expressément sélectionnées. Le reste du cours peut servir de contexte, mais ne doit pas produire de cartes hors sujet.
-2. Produis selon la demande des synthèses, définitions, propriétés, théorèmes, méthodes, démonstrations, pièges, exercices du cours ou applications corrigées.
-3. Conserve les notations, hypothèses, conditions, conventions, symboles, unités et noms de variables du document fourni.
-4. Écris les formules dans le même langage LaTeX structuré que le clavier FLASH. Les indices/exposants ne doivent pas être remplacés par des caractères Unicode décoratifs.
-5. Donne des cartes autonomes : une idée ou une étape de raisonnement principale par carte ; réponse compréhensible sans rouvrir le cours.
-6. N'invente pas les informations absentes. Signale les ambiguïtés dans la carte si elles empêchent une réponse fiable.
-7. Réponds uniquement au format FLASH, sans introduction, conclusion, tableau Markdown ni bloc de code autour des cartes.
+## 2. Prompt compact intégré à FLASH
 
-## Notations éditables
+Le bouton **Copier le prompt IA** dans l'écran d'import copie le prompt suivant, conçu pour rester court et strict :
 
-| Opération | Syntaxe | Exemple |
-|---|---|---|
-| Indice | `_{...}` | `u_{n+1}`, `x_{i,j}` |
-| Exposant | `^{...}` | `e^{x}`, `10^{-3}`, `x^{n+1}` |
-| Indice et exposant | `_{...}^{...}` | `u_{n}^{2}` |
-| Ensemble | `\mathbb{...}` | `\mathbb{R}`, `\mathbb{Z}`, `\mathbb{C}` |
-| Barre | `\overline{...}` | `\overline{\mathbb{Z}}` |
-| Barre et indice | `\overline{...}_{...}` | `\overline{\mathbb{Z}}_{n}` |
-| Quotient | `\mathbb{Z}/n\mathbb{Z}` | `\mathbb{Z}/n\mathbb{Z}` |
-| Conjugué / norme | `\bar{...}`, `\lVert ... \rVert` | `\bar{z}`, `\lVert u \rVert` |
-| Vecteur | `\vec{...}`, `\overrightarrow{...}` | `\vec{F}`, `\overrightarrow{AB}` |
-| Produit d'unités | `\cdot` | `\mathrm{m}\cdot\mathrm{s}^{-1}` |
-| Fraction | `\frac{...}{...}` | `\frac{a}{b}` |
-| Racine | `\sqrt{...}`, `\sqrt[n]{...}` | `\sqrt[3]{x}` |
-| Somme / produit | `\sum`, `\prod` | `\sum_{k=0}^{n} u_k` |
-| Limite / intégrale | `\lim`, `\int` | `\lim_{n\to\infty} u_n` |
-| Dérivée | `\frac{d}{dx}` | `\frac{df}{dx}` |
+```text
+Tu es professeur de Terminale générale : spécialité mathématiques, maths expertes et physique-chimie. Crée des flashcards à partir du cours fourni, en respectant exactement la demande et son périmètre.
 
-## Exemples d'unités
+RÈGLES :
+- Le nombre de cartes dépend de la quantité de notions à couvrir ; ne te limite pas arbitrairement à quatre.
+- Une carte = une connaissance, une propriété ou une étape de raisonnement. Question autonome ; réponse exacte, claire et suffisante.
+- Selon la demande : définitions, conditions d'application, théorèmes, méthodes, démonstrations, unités, interprétations physiques ou exercices corrigés étape par étape.
+- Préserve les notations du cours. Pour les formules, utilise du LaTeX standard compatible MathJax : \( ... \) en ligne et \[ ... \] en bloc. Les commandes usuelles, lettres grecques, ensembles, indices, exposants, vecteurs, fractions, unités et symboles mathématiques sont autorisés, y compris les commandes du paquet `physics` (`\dv`, `\pdv`, `\vb`, `\qty`) et `mhchem` (`\ce`). N'invente pas de macro personnelle.
+- N'invente aucune donnée, propriété ou résultat absent du cours. Pas de doublons ni de cartes vagues. Respecte le niveau et la notation française.
+- Réponds uniquement au format ci-dessous, sans introduction, conclusion, Markdown, tableau ni bloc de code. Répète les lignes matière/chapitre à chaque changement de groupe. Les réponses peuvent tenir sur plusieurs lignes.
 
-- Vitesse : `\mathrm{m}\cdot\mathrm{s}^{-1}`
-- Accélération : `\mathrm{m}\cdot\mathrm{s}^{-2}`
-- Force : `\mathrm{kg}\cdot\mathrm{m}\cdot\mathrm{s}^{-2}`
-- Masse volumique : `\mathrm{kg}\cdot\mathrm{m}^{-3}`
-- Concentration molaire : `\mathrm{mol}\cdot\mathrm{L}^{-1}`
-- Champ électrique : `\mathrm{V}\cdot\mathrm{m}^{-1}`
-- Énergie par unité de temps : `\mathrm{J}\cdot\mathrm{s}^{-1}`
+FORMAT STRICT :
+#FLASHCARDS
+#SUBJECT: Mathématiques
+#CHAPTER: Suites numériques
+##CARD
+Q: Question autonome
+A: Réponse précise avec formule \(u_{n+1}=u_n+r\).
+TAGS: définition; méthode
 
-## Limites du rendu intégré
+DEMANDE DE L'ÉLÈVE ET COURS :
+[COLLER ICI LA DEMANDE, PUIS LE COURS COMPLET]
+```
 
-Le rendu de FLASH convertit les notations courantes en MathML avec un parseur local léger. Il prend en charge les principales structures de Terminale (indices, exposants, fractions, racines, ensembles, accents, vecteurs, sommes, produits, limites, intégrales, symboles et unités). Il ne s'agit pas d'un moteur LaTeX complet : les environnements `aligned`, `cases`, matrices/tableaux mathématiques et macros personnalisées peuvent ne pas être rendus comme attendu. Pour une expression complexe, privilégier plusieurs expressions courtes et structurées.
+## 3. Écriture mathématique libre : plus de catalogue de symboles
 
-## Règles d'import
+Le catalogue de touches prédéfinies a été retiré. Tu peux écrire directement dans les champs Question et Réponse :
 
-- Une carte commence par `##CARD`.
-- Chaque carte contient `Q:` et `A:`.
-- `TAGS:` est facultatif.
-- Les lignes suivantes sont ajoutées au champ Q ou A actuellement ouvert.
-- `#SUBJECT` et `#CHAPTER` classent les cartes ; répéter ces métadonnées à chaque changement de groupe.
-- Joindre ensuite les médias depuis l'éditeur manuel si nécessaire.
+- LaTeX en ligne : `\( ... \)` ; formule en bloc : `\[ ... \]`.
+- Indices et exposants : `u_{n+1}`, `x_i^2`, `10^{-3}`, `x_{i,j}^{n+1}`.
+- Maths expertes : `\overline{\mathbb{Z}}`, `\mathbb{Z}/n\mathbb{Z}`, `\bar{Z}_{n}`, `\binom{n}{k}`, `\operatorname{PGCD}(a,b)`.
+- Vecteurs et analyse : `\vec{F}`, `\overrightarrow{AB}`, `\sum`, `\lim`, `\int`, `\frac{f'(x)}{g(x)}`.
+- Unités : `\mathrm{m}\cdot\mathrm{s}^{-1}`, `\mathrm{m}\cdot\mathrm{s}^{-2}`, `\mathrm{kg}\cdot\mathrm{m}\cdot\mathrm{s}^{-2}`, `\mathrm{mol}\cdot\mathrm{m}^{-3}`.
+- Physique-chimie : `\ce{2H2 + O2 -> 2H2O}`.
+
+## 4. Rendu MathJax hors ligne
+
+FLASH embarque MathJax 3.2.1 et ses polices localement. Les expressions courantes et les environnements TeX standards (AMS, matrices, `aligned`, `cases`, opérateurs, accents, ensembles, fractions, racines, paquet `physics` (`\dv`, `\pdv`, `\vb`, `\qty`) et chimie `mhchem`) sont rendus sans connexion. Les paquets TeX standard sont activés ; une macro personnelle ou un package non standard créé par un professeur n'est pas automatiquement connu. Si une commande est inconnue, corrige-la avec une commande standard MathJax plutôt que de laisser l'IA inventer une macro.
+
+Les caractères Unicode peuvent aussi être collés directement, mais pour les expressions structurées et les unités composées, le LaTeX est préférable.
+
+## 5. Importer
+
+1. Ouvre **Créer des cartes → Import texte / IA**.
+2. Colle la sortie conforme au format.
+3. Vérifie la matière, le chapitre, les notations et le nombre de cartes.
+4. Appuie sur **Importer les flashcards**.
+5. Les médias peuvent ensuite être joints depuis l'éditeur manuel.
