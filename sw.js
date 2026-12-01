@@ -1,10 +1,11 @@
-const CACHE_NAME = 'flash-pwa-v6.3.0';
+const CACHE_NAME = 'flash-pwa-v7.0.0';
 const APP_FILES = [
   './',
   './index.html',
-  './styles.css?v=6.3.0',
-  './app.js?v=6.3.0',
-  './fsrs6.js?v=6.3.0',
+  './styles.css?v=7.0.0',
+  './app.js?v=7.0.0',
+  './fsrs6.js?v=7.0.0',
+  './exam-campaign.js?v=7.0.0',
   './vendor/mathjax/tex-chtml-full.js?v=3.2.1',
   './vendor/mathjax/output/chtml/fonts/woff-v2/MathJax_AMS-Regular.woff',
   './vendor/mathjax/output/chtml/fonts/woff-v2/MathJax_Calligraphic-Bold.woff',

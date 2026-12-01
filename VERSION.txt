@@ -1,5 +1,9 @@
-FLASH 6.3.0
-IndexedDB schema: 4
-Service Worker cache: flash-pwa-v6.3.0
-FSRS JS model marker: FSRS-6.6.2-JS
-MathJax: 3.2.1 (local)
+FLASH 7.0.0
+Release date: 2026-12-01
+FSRS model: FSRS-6, default reference weights from fsrs-rs 6.6.2
+Scheduler: JavaScript implementation aligned with selected Anki FSRS-6 review/learning/relearning semantics; not the official Rust binary and not certified bit-identical
+Fuzz: Anki-style intervals/bounds; deterministic JavaScript card/review seed, not Rust StdRng-compatible
+Database: flash-local-v5 / IndexedDB schema version 5 (non-destructive upgrade from V6.3 schema 4)
+Service Worker cache: flash-pwa-v7.0.0
+Math renderer: MathJax 3.2.1 TeX-CHTML bundled locally
+AI: Prompt + import format only; no AI API/service/key bundled

@@ -601,7 +601,7 @@ h3 { font-size: 16px; line-height: 1.3; }
 
 
 
-/* FLASH 6.3 — complete offline TeX rendering (MathJax 3.2.1). */
+/* FLASH V7 — rendu TeX hors ligne (MathJax 3.2.1). */
 .math-entry-help { display:block; margin-top:7px; color:var(--muted); font-size:11px; line-height:1.55; }
 .math-inline { display:inline-block; max-width:100%; vertical-align:baseline; }
 .math-block { max-width:100%; overflow-x:auto; overflow-y:hidden; text-align:center; margin:15px 0; padding:4px 0; }
@@ -616,4 +616,55 @@ h3 { font-size: 16px; line-height: 1.3; }
 .exam-review-button:disabled, button:disabled { opacity:.48; cursor:not-allowed; }
 @media (max-width: 679px) {
   .bottom-nav { left:14px; right:14px; width:auto; transform:none; bottom:calc(9px + env(safe-area-inset-bottom)); border-radius:24px; }
+}
+
+
+/* FLASH V7 — programme DS : lisible sur mobile et cohérent avec les cartes. */
+.exam-item-v7 {
+  grid-template-columns: 61px minmax(0, 1fr) auto;
+  grid-template-rows: auto auto;
+  align-items: center;
+  column-gap: 13px;
+  row-gap: 10px;
+  padding: 14px;
+  border-color: rgba(130, 170, 221, .17);
+  background: linear-gradient(145deg, rgba(20, 32, 49, .96), rgba(13, 21, 33, .98));
+}
+.exam-item-v7 .exam-item-date { grid-column: 1; grid-row: 1 / span 2; align-self: stretch; }
+.exam-item-v7 .exam-item-info { grid-column: 2; grid-row: 1; align-self: center; gap: 5px; }
+.exam-item-v7 .exam-item-actions { grid-column: 3; grid-row: 1; align-self: center; }
+.campaign-metrics { display:flex; flex-wrap:wrap; gap:6px; margin-top:7px; }
+.campaign-metrics span {
+  display:inline-flex; align-items:center; gap:4px; min-height:25px; padding:4px 8px;
+  border:1px solid rgba(152,184,224,.13); border-radius:999px;
+  background:rgba(117,157,209,.075); color:#aebfd4; font-size:10px; line-height:1.2;
+}
+.campaign-metrics b { color:#e4efff; font-size:11px; font-variant-numeric:tabular-nums; }
+.campaign-details {
+  grid-column: 2 / -1; grid-row: 2;
+  min-width:0; border-top:1px solid rgba(159,185,218,.12); padding-top:9px;
+}
+.campaign-details summary { color:#b9d1ef; font-size:11px; font-weight:700; cursor:pointer; padding:3px 0; }
+.campaign-details[open] summary { margin-bottom:8px; }
+.campaign-assumption { margin:5px 0 10px; color:#8799b0; font-size:10px; line-height:1.5; }
+.campaign-timeline { display:grid; grid-template-columns:repeat(auto-fit,minmax(118px,1fr)); gap:7px; padding:0; margin:9px 0 5px; list-style:none; }
+.campaign-timeline li { min-width:0; padding:9px 10px; border:1px solid rgba(159,185,218,.12); border-radius:12px; background:rgba(5,11,19,.35); }
+.campaign-day { display:block; margin-bottom:5px; color:#9db6d5; font-size:10px; font-weight:700; text-transform:capitalize; }
+.campaign-timeline strong { display:block; color:#e5effc; font-size:12px; font-variant-numeric:tabular-nums; }
+.campaign-timeline small { display:block; margin-top:3px; color:#8799b0; font-size:9px; line-height:1.4; }
+.math-render-warning { margin:0 0 14px; padding:11px 13px; border:1px solid rgba(240,183,107,.28); border-radius:12px; background:rgba(124,76,23,.15); color:#f0c98e; font-size:12px; line-height:1.5; }
+.math-block { overscroll-behavior-x:contain; }
+.math-block mjx-container { min-width:max-content; }
+.math-inline mjx-container { max-width:100%; }
+@media (max-width: 430px) {
+  .exam-item-v7 { grid-template-columns:50px minmax(0,1fr); grid-template-rows:auto auto auto; column-gap:10px; row-gap:8px; }
+  .exam-item-v7 .exam-item-date { grid-column:1; grid-row:1 / span 2; padding-right:7px; }
+  .exam-item-v7 .exam-item-info { grid-column:2; grid-row:1; }
+  .exam-item-v7 .exam-item-actions { grid-column:2; grid-row:2; justify-self:start; margin-top:0; }
+  .exam-item-v7 .campaign-details { grid-column:1 / -1; grid-row:3; }
+  .campaign-timeline { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+@media (max-width: 350px) {
+  .campaign-timeline { grid-template-columns:1fr; }
+  .campaign-metrics span { font-size:9px; }
 }

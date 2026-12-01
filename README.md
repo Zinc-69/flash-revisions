@@ -1,62 +1,100 @@
-# FLASH 6.3.0
+# FLASH V7 — flashcards locales et révisions FSRS-6
 
-FLASH est une PWA de flashcards en français, installable depuis Safari sur iPhone et publiable gratuitement sur GitHub Pages. Les cartes, médias, réglages, programmes de DS et journaux sont stockés localement dans IndexedDB. Aucun backend ni compte externe n'est nécessaire.
+**Version :** 7.0.0 · **Date :** 1 décembre 2026  
+**Plateforme :** PWA web installable, pensée pour Safari sur iPhone et les navigateurs de bureau  
+**Données :** IndexedDB local, sans compte, sans serveur applicatif et sans API IA intégrée
 
-## Fonctionnalités conservées
+FLASH V7 reprend la base fonctionnelle de la version 6.3, mais renforce le scheduler FSRS-6, corrige le moteur mathématique et ajoute une véritable projection de préparation aux DS. Le projet reste autonome : le code, les scripts, MathJax et ses fontes sont locaux.
 
-- Accueil avec la grande carte **Pile du moment**, qui lance directement la révision.
-- Navigation Accueil / Réviser / Bibliothèque dans une barre inférieure Liquid Glass flottante.
-- Bibliothèque hiérarchique **Matière → Chapitre → Cartes**, avec suppression d'un chapitre ou d'une matière et de leurs données associées.
-- Création manuelle en chaîne, import de plusieurs cartes et prompt Lilia.
-- Cartes avec texte, liens, images, audio et vidéo locaux.
-- Aucune limite quotidienne ni limite de session.
-- Quatre évaluations dès la première présentation d'une nouvelle carte : Encore, Difficile, Bien, Facile.
-- Programmes de DS multiples, périmètres multi-matières/chapitres, suppression et bouton « Réviser tout ».
-- Révision blanche : les échecs reviennent en fin de file ; les essais blancs ne changent pas le calendrier FSRS.
-- Statistiques, réglages de rétention, sauvegarde et restauration dans Paramètres.
-- Service Worker et ressources mathématiques intégralement embarquées pour le hors-ligne.
+## Fonctionnalités principales
 
-## Moteur de répétition : précision et limites
+- Bibliothèque organisée par **Matière → Chapitre → cartes**.
+- « Pile du moment » : lancement direct de toutes les cartes disponibles, sans quota journalier ni limite de session.
+- Révision espacée avec les quatre réponses **Encore / Difficile / Bien / Facile**, les états New, Learning, Review et Relearning, des étapes courtes et un journal local des réponses.
+- Préparation aux DS : plusieurs échéances, sélection de matières et de chapitres, progression prévisionnelle par jour et mise à disposition des cartes ciblées.
+- Révision blanche : les cartes échouées reviennent en fin de file ; cette activité ne modifie pas les états FSRS.
+- Création manuelle en chaîne, import structuré depuis une IA externe, pièces jointes locales et liens.
+- Export/import d'une sauvegarde JSON incluant les médias, les cartes, les journaux, les DS et les réglages.
+- Rendu mathématique MathJax embarqué : TeX délimité, environnements AMS et extension mhchem.
 
-`fsrs6.js` porte en JavaScript les équations FSRS-6 et les 21 poids de référence correspondant au crate `fsrs` 6.6.2 référencé par Anki. Le marqueur de modèle des journaux est `FSRS-6.6.2-JS` pour distinguer ce port de la bibliothèque Rust native. `app.js` gère les états `new`, `learning`, `review` et `relearning`, les étapes par défaut 1 min / 10 min et 10 min, les intervalles fuzz et le journal détaillé. Les quatre notes sont proposées même sur une nouvelle carte.
+## Installation rapide
 
-La logique principale a été confrontée au code public du scheduler Anki, notamment aux calculs de fuzz et aux transitions d'apprentissage/réapprentissage. Elle reste un **port JavaScript indépendant**, pas une exécution du binaire Rust Anki ni une égalité bit à bit : JavaScript utilise `Number` (double précision), et toutes les fonctions périphériques d'Anki ne sont pas reproduites.
+1. Télécharge et décompresse le ZIP.
+2. Pour GitHub Pages, place **le contenu** du ZIP à la racine du dépôt publié (le fichier `index.html` doit être à la racine du site).
+3. Publie le dépôt et ouvre la même adresse GitHub Pages que précédemment.
+4. Sur iPhone, ouvre le site dans Safari puis utilise **Partager → Sur l'écran d'accueil**.
+5. Avant toute mise à jour, exporte une sauvegarde depuis **Paramètres → Sauvegardes**. Ne supprime pas les données du site Safari et ne change pas de domaine/chemin de déploiement.
 
-**L'optimiseur personnel FSRS n'est pas encore intégré.** FLASH utilise donc les poids de référence, comme un profil neuf non optimisé. Le journal conserve les notes, durées, intervalles, états et variables mémoire pour rendre possible une future optimisation locale. Le projet officiel `fsrs-browser` fournit un optimiseur WASM pour navigateur, mais sa branche consultée dépend de `fsrs` 6.6.0, tandis qu'Anki épingle 6.6.2. Je ne l'ai donc pas embarqué sans aligner et reconstruire cette dépendance ; FLASH n'entraîne pas encore ses poids sur ton historique.
+Le guide `GUIDE-INSTALLATION.md` donne les étapes Windows 11 / GitHub Pages et le contrôle de migration.
 
-## Préparation des DS
+## Mathématiques et notation IA
 
-La couche DS est distincte du calendrier FSRS : elle estime la rétention prévue à la date du contrôle, compare cette probabilité à une cible DS réglable et rend les cartes menacées disponibles au dernier jour entier sûr, au plus tard la veille du DS. Elle ne modifie pas artificiellement la stabilité, la difficulté ou l'échéance FSRS normale. « Réviser tout » peut présenter une fois toutes les cartes du programme, même si elles ne sont pas encore échues. Il n'y a pas de quota journalier.
+Les formules sont conservées sous forme TeX et composées par MathJax. Utilise seulement les deux délimiteurs canoniques :
 
-## Écriture mathématique et physique
+- inline : `\( ... \)`
+- formule isolée : `\[ ... \]`
 
-Le catalogue manuel de symboles a été retiré. Lilia et l'utilisateur écrivent directement du LaTeX standard entre `\( ... \)` et `\[ ... \]`, ou collent des caractères Unicode. Le moteur MathJax 3.2.1 est embarqué avec ses polices et son jeu complet de paquets TeX : ensembles, barres, indices, exposants, vecteurs, matrices, environnements `aligned`, opérateurs, unités et notation chimique `\ce{...}`. Les macros personnelles non standard ne sont pas garanties ; le prompt demande donc des commandes MathJax standard.
+Exemple : `L'angle vaut \(\theta=\frac{\pi}{3}\).`
 
-## Stockage et migration
+Exemple affiché :
 
-- Base locale : `flash-local-v5`, schéma IndexedDB 4.
-- La migration V6.3 conserve les magasins existants et ajoute/vérifie les index `reviewLogs.byCard` et `reviewLogs.byReviewedAt`.
-- Le journal compact est append-only ; seul son compteur est chargé au démarrage. L'historique complet reste dans IndexedDB et n'est lu qu'à la demande d'une sauvegarde. La suppression d'une carte/matière/chapitre et de son historique est réalisée en transaction groupée indexée.
-- Sauvegarde JSON : cartes, médias, chapitres, journaux, programmes DS et réglages.
-- Les compteurs V5 ne permettent pas de reconstituer les réponses anciennes ; le journal détaillé ne commence qu'à partir de son activation.
+```tex
+\[
+\begin{aligned}
+u_{n+1} &= u_n+r \\
+\vec F &= m\vec a
+\end{aligned}
+\]
+```
 
-**Avant mise à jour :** exporter une sauvegarde depuis Paramètres et conserver le fichier hors de Safari.
+Il n'y a pas de catalogue de symboles. Les commandes TeX standard (grec, fractions, indices, exposants, ensembles, flèches, intégrales, matrices, etc.) sont envoyées à MathJax. En chimie, l'extension mhchem permet par exemple `\(\ce{H2O}\)`. Les délimiteurs `$...$` et `$$...$$` ne sont volontairement pas interprétés pour éviter les collisions avec les prix et les textes ordinaires. Voir `FORMAT-FLASH.md` pour le prompt complet.
 
-## Tests locaux
+## Ce que signifie réellement « FSRS-6 compatible »
 
-Avec Node.js 22 ou version récente :
+Le modèle numérique utilise les 21 poids de référence FSRS-6 publiés avec `fsrs-rs` 6.6.2. Les fonctions de rappel, stabilité initiale, difficulté, croissance après réussite, décroissance après oubli, mises à jour à court terme et intervalle cible ont été portées en JavaScript avec arrondis `Math.fround` aux opérations principales. Des vecteurs de référence publiés par FSRS-RS sont testés.
+
+**Ce n'est pas le moteur Rust officiel d'Anki.** Les fonctions transcendantes JavaScript (`Math.exp`, `Math.log`, `Math.pow`) peuvent différer de l'implémentation Rust de quelques ULP. Le fuzz d'Anki utilise un générateur aléatoire Rust `StdRng` initialisé à partir de la carte et du nombre de répétitions ; FLASH utilise un hachage JavaScript déterministe. Les bornes et la logique de fuzz sont alignées, mais les intervalles fuzzés ne sont pas garantis identiques carte pour carte.
+
+FLASH ne contient pas l'optimiseur FSRS d'Anki : il utilise les poids de référence, pas des poids appris sur ton historique. Il ne reproduit pas toutes les options Anki (équilibrage de charge / load balancer, optimisations avancées de sous-paquets, leech handling, tous les paramètres de deck et tous les modes de prévisualisation). Le code source officiel est la référence pour les différences ; voir le rapport d'audit.
+
+La formulation honnête est donc : **modèle FSRS-6 basé sur les poids et formules de référence 6.6.2, scheduler JavaScript inspiré des transitions Anki documentées et testé sur des vecteurs de référence ; pas une copie binaire ni une parité intégrale certifiée d'Anki.**
+
+## Préparation DS
+
+La campagne DS est une **projection** distincte de l'ordonnanceur réel : elle simule les étapes de cartes nouvelles/en apprentissage puis les prochains rappels à partir de FSRS-6 et de la rétention cible du DS. Les rappels futurs simulés supposent une réponse « Bien » ; la projection est reconstruite après chaque vraie réponse. Le programme prévoit des tâches par date jusqu'à la veille du DS.
+
+Quand un jour de campagne arrive, les cartes du jour sont ajoutées à la file normale, une seule fois dans la session courante. Une carte déjà répondue pendant le jour de révision Anki n'est pas immédiatement remise en file par la campagne. Une réponse réelle met à jour son état FSRS et son échéance normale ; la campagne ne modifie jamais la stabilité, la difficulté, `dueAt` ou l'historique à elle seule.
+
+La limite de 16 prévisions futures par carte est une borne d'affichage/simulation pour éviter une boucle infinie sur un même élément ; ce n'est **pas** une limite de révision ou de session. Le système de révision ne pose pas de plafond quotidien.
+
+## Données et migration
+
+La base reste `flash-local-v5`; le schéma IndexedDB passe de 4 à 5. L'upgrade ajoute les index manquants de l'historique, sans supprimer les stores, cartes, médias, chapitres, journaux ou réglages.
+
+Pour les cartes V6.3 dont l'historique complet est disponible, FLASH rejoue les réponses enregistrées avec la correction de difficulté FSRS V7. Si l'historique est incomplet, la mémoire existante est conservée et marquée comme migration partielle : aucun historique n'est inventé. Les autres cartes et les échéances sont préservées.
+
+**Toujours exporter une sauvegarde avant de remplacer les fichiers du site.** Le stockage navigateur reste soumis aux politiques d'éviction du système. La sauvegarde JSON est le seul moyen de restauration indépendant de l'appareil.
+
+## Tests automatisés
+
+Depuis le dossier du projet :
 
 ```bash
 node --check app.js
 node --check fsrs6.js
-node --check sw.js
+node --check exam-campaign.js
 node --test tests/*.test.cjs
 ```
 
-Les tests automatisés couvrent les équations FSRS-6 et le fuzz, les transitions principales, les sessions de chapitre, les quatre réponses d'une nouvelle carte, les cartes qui deviennent dues pendant une session, le seuil DS et la présence des ressources MathJax hors ligne. Douze expressions représentatives ont également été converties avec MathJax 3.2.1 pendant la vérification de construction.
+Le pack V7 a été contrôlé avec ces tests Node : référence FSRS-6.6.2, règles de fuzz, transitions, disponibilité des cartes DS, prévisions, insertion dynamique MathJax et présence des ressources hors ligne. Cela vérifie les fonctions de façon automatisée mais pas le rendu tactile sur iPhone réel, le comportement de chaque version Safari ni une comparaison différentielle complète avec le binaire Rust d'Anki.
 
-## Limites de validation
+## Fichiers importants
 
-Les tests Node et statiques ne remplacent pas un test tactile réel dans Safari sur iPhone. La migration IndexedDB sur une base V5 réelle, les pièces jointes Blob, la restauration d'une sauvegarde volumineuse et le cache hors ligne doivent encore être vérifiés sur l'appareil. L'optimiseur FSRS et la parité complète avec toutes les fonctions avancées d'Anki ne sont pas inclus.
+- `app.js` : vues, IndexedDB, scheduler, file de révision et import IA.
+- `fsrs6.js` : modèle FSRS-6 indépendant en JavaScript.
+- `exam-campaign.js` : planificateur prévisionnel des DS.
+- `vendor/mathjax/` : moteur MathJax et fontes hors ligne.
+- `sw.js` : cache PWA versionné.
+- `tests/` : tests automatisés.
+- `RAPPORT-AUDIT-FLASH-V7.md` : analyse technique, écarts et références source.
 
-Voir `RAPPORT-AUDIT-V6.md`, `GUIDE-INSTALLATION.md`, `FORMAT-FLASH.md` et `THIRD-PARTY-NOTICES.md`.

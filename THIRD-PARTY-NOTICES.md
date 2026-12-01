@@ -1,35 +1,24 @@
-# Notices de licences tierces — FLASH 6.3.0
+# Notices de licences tierces — FLASH V7
 
 ## MathJax 3.2.1
 
-FLASH embarque le composant navigateur `tex-chtml-full.js` et les polices CHTML de MathJax 3.2.1.
+FLASH V7 embarque MathJax 3.2.1 (bundle TeX-CHTML et fichiers de fontes) dans `vendor/mathjax/`. Le projet MathJax est distribué sous licence Apache License 2.0. Le texte de licence de la version embarquée est fourni dans `vendor/mathjax/LICENSE-MATHJAX.txt`.
 
-- Licence : Apache License 2.0.
-- Texte intégral : `vendor/mathjax/LICENSE-MATHJAX.txt`.
-- Projet : https://www.mathjax.org/
+Projet : https://github.com/mathjax/MathJax
+Documentation : https://docs.mathjax.org/en/v3.2/
 
-## FSRS / Open Spaced Repetition
+## FSRS-RS 6.6.2 — référence mathématique
 
-Le port des équations FSRS-6 dans `fsrs6.js` est basé sur le modèle FSRS documenté et sur la référence `fsrs-rs` (Open Spaced Repetition).
+FLASH n'embarque pas le crate Rust `fsrs-rs`. `fsrs6.js` est une implémentation JavaScript indépendante des équations FSRS-6 et des poids de référence publiés dans le dépôt `open-spaced-repetition/fsrs-rs`, version/tag 6.6.2. Le dépôt de référence est sous licence BSD 3-Clause (consulter le fichier LICENSE de la version upstream).
 
-- Licence de `fsrs-rs` : BSD 3-Clause.
-- Copyright : © 2023 Open Spaced Repetition.
-- Référence : https://github.com/open-spaced-repetition/fsrs-rs
+Référence : https://github.com/open-spaced-repetition/fsrs-rs/tree/v6.6.2
 
-BSD 3-Clause notice :
+## Anki — référence de comportement du scheduler
 
-Copyright (c) 2023, Open Spaced Repetition
+FLASH n'embarque pas le code source Anki. Son comportement de planification a été comparé aux sources publiques Anki pour les états Learning, Review, Relearning et le fuzz. Anki est un projet libre distinct ; ses sources et sa licence GPL-3.0 sont consultables ici : https://github.com/ankitects/anki
 
-Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+Ce projet FLASH n'est pas distribué par Anki, n'est pas un fork du binaire Anki et ne prétend pas être certifié par ses mainteneurs.
 
-1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
-2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
-3. Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
+## Dépendances
 
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
-## Anki — référence comportementale du scheduler
-
-Le comportement des transitions et du fuzz a été étudié à partir du dépôt public `ankitects/anki`. FLASH est une réimplémentation JavaScript indépendante et n'embarque pas de fichier source Anki copié verbatim. Le dépôt Anki est distribué sous AGPL-3.0-or-later ; si une redistribution future incorpore du code Anki ou une adaptation juridiquement dérivée de son implémentation, il faudra réévaluer les obligations de licence avant publication.
-
-Référence : https://github.com/ankitects/anki
+Aucun framework JS, serveur, service tiers, compte utilisateur ou API IA n'est requis pour exécuter FLASH. Le runtime applicatif est du JavaScript natif et des APIs web standards.

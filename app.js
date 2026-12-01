@@ -1,20 +1,37 @@
-/* FLASH — application de flashcards locale. Aucune donnée n'est envoyée sur un serveur. */
+/* FLASH V7 — application de flashcards locale. Aucune donnée n'est envoyée sur un serveur. */
 'use strict';
 
 const DB_NAME = 'flash-local-v5';
-const DB_VERSION = 4;
+const DB_VERSION = 5; // upgrade non destructive : aucune base, carte ou révision n'est supprimée
 const MAX_FILE_BYTES = 60 * 1024 * 1024;
 const DAY = 24 * 60 * 60 * 1000;
-const PROMPT_IA = String.raw`Tu es professeur de Terminale générale : spécialité mathématiques, maths expertes et physique-chimie. Crée des flashcards à partir du cours fourni, en respectant exactement la demande et son périmètre. Le nombre de cartes dépend de la quantité de notions à couvrir : ne te limite pas arbitrairement à quatre.
+const PROMPT_IA = String.raw`Tu es un professeur expert de Terminale générale (spécialité mathématiques, maths expertes et physique-chimie). Transforme le cours et la demande de l'élève en flashcards précises, autonomes et vérifiables.
 
-RÈGLES :
-- Une carte = une connaissance, une propriété ou une étape de raisonnement. Question autonome ; réponse exacte, claire et suffisante.
-- Selon la demande : définitions, conditions d'application, théorèmes, méthodes, démonstrations, unités, interprétations physiques ou exercices corrigés étape par étape.
-- Préserve les notations du cours. Pour les formules, utilise du LaTeX standard compatible MathJax : \( ... \) en ligne et \[ ... \] en bloc. Les commandes usuelles, lettres grecques, ensembles, indices, exposants, vecteurs, fractions, unités et symboles mathématiques sont autorisés, y compris les commandes du paquet physics (\dv, \pdv, \vb, \qty) et mhchem (\ce). N'invente pas de macro personnelle. Écris par exemple \(\overline{\mathbb{Z}}_{n}\), \(u_{n+1}\), \(\mathrm{m}\cdot\mathrm{s}^{-2}\).
-- N'invente aucune donnée, propriété ou résultat absent du cours. Pas de doublons ni de cartes vagues. Respecte le niveau et la notation française.
-- Réponds uniquement au format ci-dessous, sans introduction, conclusion, Markdown, tableau ni bloc de code. Répète les lignes matière/chapitre à chaque changement de groupe. Les réponses peuvent tenir sur plusieurs lignes.
+OBJECTIF
+- Suis strictement le périmètre demandé : ne résume pas tout le cours si l'élève ne demande qu'une partie.
+- Selon la consigne, crée des cartes sur les définitions, propriétés, théorèmes, hypothèses, méthodes, démonstrations, interprétations physiques, unités, exemples et exercices réellement présents dans le document.
+- Pour un exercice, sépare l'énoncé, les étapes essentielles du raisonnement et le résultat ; ne révèle pas la solution dans la question.
+- Préserve les notations, conventions, indices, unités et noms utilisés dans le cours.
 
-FORMAT STRICT :
+QUALITÉ PÉDAGOGIQUE
+- Une carte = une seule idée ou une étape clairement délimitée. Pose une question qui oblige à retrouver l'information, pas à reconnaître une phrase.
+- Réponse assez complète pour être exacte, mais concise. Ajoute les conditions d'application et les exceptions indispensables.
+- Évite les doublons, les questions vagues, les réponses tautologiques et les faits inventés.
+- Ne transforme pas une hypothèse en vérité générale. Si le cours est incomplet ou ambigu, ne comble pas le vide : signale-le dans la réponse.
+- Le nombre de cartes dépend de la matière à apprendre ; ne fixe pas de quota arbitraire.
+
+MATHS ET SCIENCES — RÈGLE IMPÉRATIVE
+- Toutes les expressions mathématiques doivent être écrites en TeX/LaTeX compatible MathJax 3.2.1, et TOUJOURS entourées de délimiteurs : \(...\) dans une phrase, \[...\] pour une formule isolée.
+- Ne laisse JAMAIS une commande TeX brute sans délimiteur (ex. \theta seul). N'utilise pas les délimiteurs $...$ ou $$...$$.
+- Il n'existe aucun catalogue fermé de symboles : utilise librement les commandes TeX standard prises en charge par MathJax, lettres grecques, lettres calligraphiques et doubles, ensembles, flèches, accents, vecteurs, matrices, systèmes, sommes, produits, intégrales, limites, fractions, racines, indices, exposants, relations, opérateurs, tableaux alignés et environnements AMS.
+- Utilise uniquement des commandes standard ou des extensions activées dans MathJax ; n'invente aucune macro personnelle. En physique, privilégie les notations TeX standard. En chimie, utilise \(\ce{...}\) seulement pour les formules chimiques.
+- Chaque formule doit être équilibrée, contenir ses accolades et être complète. Les environnements (aligned, cases, matrix, pmatrix, bmatrix, etc.) doivent être ouverts et fermés dans la même formule.
+- Exemples valides : \(\theta = \frac{\pi}{3}\), \(\vec{F}=m\vec{a}\), \(\mathbb{R}^{n}\), \(u_{n+1}=u_n+r\), \(\overline{\mathbb{Z}}_n\), \(\ce{H2O}\), puis une formule isolée \[\begin{aligned} f'(x)&=2x \\ f(x)&=x^2+C \end{aligned}\].
+- Les symboles Unicode simples sont acceptés dans le texte, mais toute formule composée doit rester en TeX délimité.
+
+FORMAT DE SORTIE OBLIGATOIRE
+Réponds uniquement au format ci-dessous, sans introduction, conclusion, tableau, liste Markdown ni bloc de code. Répète matière et chapitre à chaque changement de groupe. Les réponses peuvent tenir sur plusieurs lignes.
+
 #FLASHCARDS
 #SUBJECT: Mathématiques
 #CHAPTER: Suites numériques
@@ -24,7 +41,7 @@ A: Par un terme initial et une relation, par exemple \(u_0=2\) et \(u_{n+1}=u_n+
 TAGS: définition; méthode
 
 DEMANDE DE L'ÉLÈVE ET COURS :
-[COLLER ICI LA DEMANDE, PUIS LE COURS COMPLET]`;
+[COLLER ICI LA DEMANDE, PUIS LE COURS COMPLET]`
 
 let dbPromise;
 let allCards = [];
@@ -52,7 +69,9 @@ let ratingInProgress = false;
 let whiteStartedAt = 0;
 let whiteStartedCardId = null;
 const FSRS = window.FLASH_FSRS6;
-if (!FSRS || FSRS.VERSION !== 'FSRS-6.6.2-JS') throw new Error('Le port JavaScript FSRS-6.6.2 est introuvable.');
+const EXAM_CAMPAIGN = window.FLASH_EXAM_CAMPAIGN;
+if (!FSRS || FSRS.VERSION !== 'FSRS-6.6.2-JS-f32') throw new Error('Le moteur FSRS-6.6.2 est introuvable.');
+if (!EXAM_CAMPAIGN || EXAM_CAMPAIGN.VERSION !== '1.0.0') throw new Error('Le planificateur de préparation DS est introuvable.');
 let schedulerSettings = { desiredRetention: 0.90, dsRetention: 0.95, learningSteps: [60, 600], relearningSteps: [600], dayRolloverHour: 4, maximumInterval: 36500 };
 let whiteSession = { queue: [], currentId: null, attempted: 0, failed: [] };
 let expandedSubjects = new Set();
@@ -167,7 +186,44 @@ async function saveReviewAtomically(card, log) {
 async function refreshData({ refreshLogs = true } = {}) {
   let [cards, decks, logCount] = await Promise.all([dbGetAll('cards'), dbGetAll('decks'), refreshLogs ? dbCount('reviewLogs') : Promise.resolve(reviewLogCount)]);
 
-  // Backward-compatible migration: preserve every card and its previous FSRS state.
+  // V6.3 used the same reference weights but clamped initial Easy difficulty
+  // before mean reversion. When a complete old review log exists, replay it
+  // with the corrected V7 implementation; otherwise preserve the stored memory.
+  const legacyFsrsCards = cards.filter(card =>
+    (card.memoryModel === 'FSRS-6.6.2-JS' || card.schedulerVersion === 'FSRS-6.6.2-JS')
+    && Number(card.fsrsStability) > 0 && Number(card.fsrsDifficulty) > 0
+  );
+  if (legacyFsrsCards.length) {
+    const history = await dbGetAll('reviewLogs');
+    const byCard = new Map();
+    for (const log of history) {
+      if (log?.c && log.k === 's' && log.m === 'FSRS-6.6.2-JS' && [1,2,3,4].includes(Number(log.g))) {
+        if (!byCard.has(log.c)) byCard.set(log.c, []);
+        byCard.get(log.c).push(log);
+      }
+    }
+    for (const card of legacyFsrsCards) {
+      const events = (byCard.get(card.id) || []).sort((a,b) => Number(a.t) - Number(b.t));
+      const complete = events.length > 0
+        && Number(card.totalReviews) > 0
+        && events.length === Number(card.totalReviews)
+        && Number(events[events.length - 1].t) === Number(card.lastReviewedAt);
+      if (complete) {
+        let memory = null;
+        for (const event of events) memory = FSRS.step(memory, Number(event.g), Math.max(0, Number(event.e) || 0));
+        card.fsrsStability = memory.stability;
+        card.fsrsDifficulty = memory.difficulty;
+        card.memoryMigration = 'replayed-complete-history-v7';
+      } else {
+        card.memoryMigration = 'legacy-memory-preserved-incomplete-history';
+      }
+      card.memoryModel = FSRS.VERSION;
+      card.schedulerVersion = FSRS.VERSION;
+      await dbPut('cards', card);
+    }
+  }
+
+  // Backward-compatible migration: preserve cards, media, due dates and history.
   for (const card of cards) {
     let changed = false;
     if (!card.schedulerState) { card.schedulerState = schedulerStateOf(card); changed = true; }
@@ -298,58 +354,61 @@ function normalizeSchedulerSettings(value) {
   };
 }
 
+function buildExamCampaign(plan, now = Date.now()) {
+  const cards = scopeCards(plan.scopes || [], Boolean(plan.allSubjects));
+  return EXAM_CAMPAIGN.build(plan, cards, {
+    fsrs: FSRS,
+    now,
+    dayStart: schedulerDayStart,
+    dateKey: timestamp => localDateInputValue(new Date(timestamp)),
+    stateOf: schedulerStateOf,
+    retention: schedulerSettings.dsRetention,
+    maxForecastReviews: 16
+  });
+}
+
 function getDueCards(now = Date.now()) {
   const filter = window.__flashReviewFilter;
   const entries = new Map();
   const dsReasons = new Map();
+  const todayStart = schedulerDayStart(now);
+  const todayKey = localDateInputValue(new Date(now));
   for (const card of allCards) {
     if ((Number(card.dueAt) || 0) <= now && (!filter || filter.has(card.id))) {
       entries.set(card.id, { card, sortAt: Number(card.dueAt) || 0, ds: false });
     }
   }
 
-  // DS overlay: temporarily use a higher retention target for cards in each
-  // upcoming programme. The underlying FSRS state and normal due date are never
-  // changed by this overlay. No daily target/quota is used.
-  const today = schedulerDayStart(now);
+  // DS campaign is a forecast, never a mutation of the real FSRS scheduler.
+  // Only cards planned for the current study day are added to the normal queue.
+  const campaigns = new Map();
   const upcoming = [...examPlans]
     .filter(plan => plan.date && plan.date >= localDateInputValue(new Date(now)))
     .sort((a, b) => a.date.localeCompare(b.date));
   for (const plan of upcoming) {
-    const examTimestamp = new Date(`${plan.date}T12:00:00`).getTime();
-    const examDay = schedulerDayStart(examTimestamp);
-    const daysUntilExam = Math.max(0, Math.floor((examDay - today) / DAY));
-    const scoped = scopeCards(plan.scopes || [], Boolean(plan.allSubjects));
-    for (const card of scoped) {
-      if (filter && !filter.has(card.id)) continue;
-      if (schedulerDayStart(card.lastReviewedAt) >= today && card.lastReviewedAt) continue;
-      if (schedulerStateOf(card) !== 'review' || !card.lastReviewedAt || !(Number(card.fsrsStability) > 0)) {
-        if (!dsReasons.has(card.id) || plan.date < dsReasons.get(card.id).date) dsReasons.set(card.id, { date: plan.date, title: plan.title || 'DS' });
-        continue;
-      } // no duplicate same-day DS review
-      const elapsedAtExam = schedulerElapsedDays(card.lastReviewedAt, now) + daysUntilExam;
-      const predicted = FSRS.retrievability(card.fsrsStability, elapsedAtExam);
-      if (predicted >= schedulerSettings.dsRetention) continue;
-      const targetInterval = FSRS.nextInterval(card.fsrsStability, schedulerSettings.dsRetention);
-      const targetDue = schedulerDayStart(card.lastReviewedAt) + Math.max(1, Math.floor(targetInterval)) * DAY;
-      // Make a threatened card available at least one full review day before its DS.
-      const latestSafeDay = examDay - DAY;
-      const reviewBy = Math.min(targetDue, latestSafeDay);
-      if (reviewBy > now) continue;
-      const previous = entries.get(card.id);
-      if (!previous) entries.set(card.id, { card, sortAt: reviewBy, ds: true, plan });
-      if (!dsReasons.has(card.id) || plan.date < dsReasons.get(card.id).date) {
-        dsReasons.set(card.id, { date: plan.date, title: plan.title || 'DS' });
+    const campaign = buildExamCampaign(plan, now);
+    campaigns.set(plan.id, campaign);
+    for (const task of campaign.tasks) {
+      if (task.date !== todayKey) continue;
+      const card = allCards.find(item => item.id === task.cardId);
+      if (!card || (filter && !filter.has(card.id))) continue;
+      // Do not pull back a card already answered during the current Anki day.
+      if (card.lastReviewedAt && schedulerDayStart(card.lastReviewedAt) >= todayStart) continue;
+      const existing = entries.get(card.id);
+      if (!existing) entries.set(card.id, { card, sortAt: todayStart, ds: true, plan, task });
+      else existing.ds = true;
+      const currentReason = dsReasons.get(card.id);
+      if (!currentReason || plan.date < currentReason.date) {
+        dsReasons.set(card.id, { date: plan.date, title: plan.title || 'DS', phase: task.kind, sequence: task.sequence });
       }
-      if (previous) previous.ds = true;
     }
   }
   window.__flashDSReasons = dsReasons;
+  window.__flashExamCampaigns = campaigns;
   return [...entries.values()]
     .sort((a, b) => a.sortAt - b.sortAt || (Number(b.card.fsrsDifficulty) || 0) - (Number(a.card.fsrsDifficulty) || 0))
     .map(entry => entry.card);
 }
-
 function updateNavCount() {
   const counter = document.getElementById('nav-due-count');
   if (counter) {
@@ -422,43 +481,61 @@ function linksHTML(links) {
   }).join('')}</div>`;
 }
 
-function renderRichText(value){
-  const text=String(value??'');
-  const parts=[];
-  const pattern=/\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|\$\$([\s\S]+?)\$\$|\$([^$\n]+)\$/g;
-  let last=0, match;
-  while((match=pattern.exec(text))){
-    parts.push(esc(text.slice(last,match.index)).replace(/\n/g,'<br>'));
-    const expr=esc(match[1]??match[2]??match[3]??match[4]);
-    const block=!!(match[1]||match[3]);
-    parts.push(block?`<div class="math-block">\\[${expr}\\]</div>`:`<span class="math-inline">\\(${expr}\\)</span>`);
-    last=pattern.lastIndex;
+function renderRichText(value) {
+  const text = String(value ?? '');
+  const parts = [];
+  // Canonical V7 delimiters are \(...\) and \[...\]. Dollar delimiters are
+  // intentionally not parsed: they collide with currencies and ordinary text.
+  const pattern = /\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)/g;
+  let last = 0;
+  let match;
+  while ((match = pattern.exec(text))) {
+    parts.push(esc(text.slice(last, match.index)).replace(/\n/g, '<br>'));
+    const expression = esc(match[1] ?? match[2]);
+    const display = match[1] !== undefined;
+    parts.push(display
+      ? `<div class="math-block">\\[${expression}\\]</div>`
+      : `<span class="math-inline">\\(${expression}\\)</span>`);
+    last = pattern.lastIndex;
   }
-  parts.push(esc(text.slice(last)).replace(/\n/g,'<br>'));
+  parts.push(esc(text.slice(last)).replace(/\n/g, '<br>'));
   return parts.join('');
 }
 
-// Centralized rendering keeps MathJax's internal item registry in sync when
-// screens are replaced, and lets every card use the same complete TeX renderer.
-let mainRenderVersion=0;
-let mathTypesetChain=Promise.resolve();
-function setMainHTML(html){
-  const version=++mainRenderVersion;
-  const mathJax=window.MathJax;
-  try { mathJax?.typesetClear?.([main]); } catch {}
-  main.innerHTML=html;
-  if(!mathJax) return;
-  const typeset=()=>{
-    mathTypesetChain=mathTypesetChain.catch(()=>{}).then(()=>{
-      if(version!==mainRenderVersion || !mathJax.typesetPromise) return;
-      try { mathJax.typesetClear?.([main]); } catch {}
-      return mathJax.typesetPromise([main]);
-    }).catch(error=>console.warn('Rendu mathématique impossible :',error));
-  };
-  if(mathJax.startup?.promise) mathJax.startup.promise.then(typeset).catch(error=>console.warn('Initialisation MathJax impossible :',error));
-  else typeset();
+// Dynamic screens must wait for the real MathJax startup, not merely for the
+// configuration object (which exists before the TeX engine is ready).
+let mainRenderVersion = 0;
+let mathTypesetChain = Promise.resolve();
+function showMathRenderError(version, reason) {
+  if (version !== mainRenderVersion || !main.querySelector('.math-inline, .math-block')) return;
+  if (!main.querySelector('.math-render-warning')) {
+    const warning = document.createElement('div');
+    warning.className = 'math-render-warning';
+    warning.setAttribute('role', 'status');
+    warning.textContent = 'Le moteur de formules n’a pas pu démarrer. Le texte TeX est conservé ; rouvre FLASH après avoir vérifié les fichiers hors ligne.';
+    main.prepend(warning);
+  }
+  console.error('Échec du rendu MathJax :', reason);
 }
+function setMainHTML(html) {
+  const version = ++mainRenderVersion;
+  const previousMathJax = window.MathJax;
+  try { previousMathJax?.typesetClear?.([main]); } catch {}
+  main.innerHTML = html;
+  if (!main.querySelector('.math-inline, .math-block')) return;
 
+  mathTypesetChain = mathTypesetChain.catch(() => {}).then(async () => {
+    if (version !== mainRenderVersion) return;
+    const mathJax = window.MathJax;
+    if (!mathJax) throw new Error('Configuration MathJax absente.');
+    if (mathJax.startup?.promise) await mathJax.startup.promise;
+    if (version !== mainRenderVersion) return;
+    if (typeof mathJax.typesetPromise !== 'function') throw new Error('MathJax est configuré mais son moteur TeX n’est pas chargé.');
+    mathJax.typesetClear?.([main]);
+    await mathJax.typesetPromise([main]);
+    if (version === mainRenderVersion) main.classList.add('math-ready');
+  }).catch(error => showMathRenderError(version, error));
+}
 function cardSideHTML(card, side) {
   const text = side === 'question' ? card.question : card.answer;
   const links = side === 'question' ? card.questionLinks : card.answerLinks;
@@ -526,19 +603,21 @@ function scopeLabel(scopes, allSubjects = false) {
   }).join(' · ');
 }
 
-function renderExamList() {
-  const upcoming = examPlans.filter(plan => plan.date >= localDateInputValue());
+function renderExamList(now = Date.now()) {
+  const upcoming = examPlans.filter(plan => plan.date >= localDateInputValue(new Date(now)));
   if (!upcoming.length) return `<div class="empty-exams"><p>Aucun DS à venir pour le moment.</p></div>`;
-  const dueIds = new Set(getDueCards().map(card => card.id));
-  return [...upcoming].sort((a,b)=>a.date.localeCompare(b.date)).map(plan => {
-    const left = Math.round((new Date(`${plan.date}T12:00:00`).getTime() - new Date(`${localDateInputValue()}T12:00:00`).getTime()) / DAY);
+  return [...upcoming].sort((a, b) => a.date.localeCompare(b.date)).map(plan => {
+    const left = Math.round((new Date(`${plan.date}T12:00:00`).getTime() - new Date(`${localDateInputValue(new Date(now))}T12:00:00`).getTime()) / DAY);
     const status = left <= 0 ? "Aujourd'hui" : `J-${left}`;
     const program = scopeCards(plan.scopes || [], Boolean(plan.allSubjects));
-    const dueNow = program.filter(card => dueIds.has(card.id)).length;
-    return `<article class="exam-item"><div class="exam-item-date"><strong>${new Date(plan.date+'T12:00:00').toLocaleDateString('fr-FR',{day:'2-digit',month:'short'})}</strong><small>${status}</small></div><div class="exam-item-info"><strong>${esc(plan.title || 'Devoir surveillé')}</strong><small>${esc(scopeLabel(plan.scopes, plan.allSubjects))} · ${program.length} carte(s) · ${dueNow} à revoir maintenant</small></div><div class="exam-item-actions"><button class="exam-review-button" data-action="review-exam" data-id="${esc(plan.id)}" ${program.length ? '' : 'disabled'}>${program.length ? 'Réviser tout' : 'Programme vide'}</button><button class="mini-button exam-delete" data-action="delete-exam" data-id="${esc(plan.id)}" aria-label="Supprimer ce DS">×</button></div></article>`;
+    const campaign = buildExamCampaign(plan, now);
+    const previewDays = campaign.byDay.slice(0, 7);
+    const timeline = previewDays.length
+      ? `<ol class="campaign-timeline">${previewDays.map(day => `<li><span class="campaign-day">${day.date === campaign.today ? 'Aujourd’hui' : new Date(`${day.date}T12:00:00`).toLocaleDateString('fr-FR',{weekday:'short',day:'numeric',month:'short'})}</span><strong>${day.total} révision(s)</strong><small>${day.newCards ? `${day.newCards} nouvelle(s) · ` : ''}${day.reviews + day.learning} répétition(s)</small></li>`).join('')}</ol>${campaign.byDay.length > 7 ? `<p class="inline-note">+ ${campaign.byDay.length - 7} autre(s) jour(s) de révision prévus.</p>` : ''}`
+      : `<p class="inline-note">Aucune répétition supplémentaire n'est actuellement nécessaire avant cette date selon la cible de ${Math.round(campaign.retention*100)} %.</p>`;
+    return `<article class="exam-item exam-item-v7"><div class="exam-item-date"><strong>${new Date(plan.date+'T12:00:00').toLocaleDateString('fr-FR',{day:'2-digit',month:'short'})}</strong><small>${status}</small></div><div class="exam-item-info"><strong>${esc(plan.title || 'Devoir surveillé')}</strong><small>${esc(scopeLabel(plan.scopes, plan.allSubjects))} · ${program.length} carte(s)</small><div class="campaign-metrics"><span><b>${campaign.tasksToday}</b> aujourd'hui</span><span><b>${campaign.totalTasks}</b> révisions prévues</span><span><b>${campaign.atRiskCards}</b> à consolider</span></div></div><div class="exam-item-actions"><button class="exam-review-button" data-action="review-exam" data-id="${esc(plan.id)}" ${program.length ? '' : 'disabled'}>${program.length ? 'Réviser tout' : 'Programme vide'}</button><button class="mini-button exam-delete" data-action="delete-exam" data-id="${esc(plan.id)}" aria-label="Supprimer ce DS">×</button></div><details class="campaign-details"><summary>Voir le programme prévisionnel</summary><p class="campaign-assumption">${esc(campaign.assumptions || 'La prévision est recalculée après les réponses réelles.')}</p>${timeline}</details></article>`;
   }).join('');
 }
-
 function renderReview() {
   if (reviewWakeTimer) { clearTimeout(reviewWakeTimer); reviewWakeTimer = null; }
   if (reviewSetup) {
@@ -546,9 +625,9 @@ function renderReview() {
     <section class="form-card exam-panel"><div class="section-head"><h2>Programmer un DS</h2><span class="eyebrow">ÉCHÉANCE</span></div>
       <div class="field"><label for="exam-title">Nom du DS (facultatif)</label><input id="exam-title" type="text" maxlength="60" placeholder="Ex. DS de mathématiques"></div>
       <div class="field exam-date-field"><label for="exam-date">Date du DS</label><input id="exam-date" type="date" min="${localDateInputValue()}" value=""></div>
-      <div class="field"><label>Matières et chapitres concernés</label><p class="inline-note">Coche une matière pour tout inclure, ou sélectionne seulement certains chapitres. Tu peux combiner plusieurs matières. Ne rien cocher inclut toutes les matières.</p>${renderScopePicker('exam')}</div>
+      <div class="field"><label>Matières et chapitres concernés</label><p class="inline-note">Coche une matière pour tout inclure, ou sélectionne seulement certains chapitres. Tu peux combiner plusieurs matières. Laisse tout décoché uniquement si tu souhaites inclure toute la bibliothèque.</p>${renderScopePicker('exam')}</div>
       <button class="primary-button" data-action="save-exam">Ajouter ce DS</button>
-      <p class="inline-note">FLASH estime la rétention prévue au jour du DS et avance les cartes qui risquent de passer sous la cible. Aucun quota quotidien n'est appliqué.</p></section>
+      <p class="inline-note">FLASH construit une prévision jour par jour pour les cartes de ce programme, puis la recalcule après chaque réponse réelle. Le calendrier FSRS reste indépendant et aucun quota ne bloque tes révisions.</p></section>
     <section class="section"><div class="section-head"><h2>DS à venir</h2><span class="eyebrow">SUIVI</span></div><div class="exam-list">${renderExamList()}</div></section>
     <section class="section"><h2>Révision espacée</h2><button class="hero-card review-launch" data-action="start-spaced"><strong>Commencer la pile du moment</strong><span>${getDueCards().length} cartes disponibles · aucune limite de révision</span></button></section>
     <section class="section"><h2>Révision blanche</h2><div class="form-card"><p class="inline-note">Choisis librement plusieurs matières et chapitres. Une matière cochée sans chapitre sélectionné inclut toute la matière ; ne rien cocher inclut toutes les matières. Les cartes ratées reviennent en fin de pile, sans modifier leur planification FSRS.</p>
@@ -600,7 +679,7 @@ function renderReview() {
   const stateLabel = ({ new: 'Nouvelle', learning: 'Apprentissage', review: 'Révision', relearning: 'Réapprentissage' })[schedulerStateOf(card)];
   setMainHTML(`<div class="page-heading"><div><div class="eyebrow">PILE DU MOMENT</div><h1>À toi de jouer.</h1><p class="subtitle">${esc(deck?deck.subject+' · '+deck.chapter:'')}</p></div><button class="ghost-button" data-action="review-setup">Quitter</button></div>
   <div class="review-progress"><span>${queuedCards.length} dans cette session</span><div class="progress-track"><div class="progress-fill" style="width:${Math.min(100,Math.round(100*(reviewSession.reviewed)/Math.max(1,total)))}%"></div></div><span>${reviewSession.reviewed}/${total}</span></div>
-  <div class="card-stack"><article class="flashcard"><div class="card-meta"><span class="card-tag">${esc(deck?deck.subject+' · '+deck.chapter:'')}</span><span>${esc(stateLabel)} · ${esc(recallEstimate)}</span></div>${dsReason?`<div class="ds-priority-note">Préparation DS · ${esc(dsReason.title)}</div>`:''}<div class="card-side-label">QUESTION</div>${cardSideHTML(card,'question')}${reviewRevealed?`<hr class="separator"><div class="card-side-label">RÉPONSE</div>${cardSideHTML(card,'answer')}`:''}</article></div>
+  <div class="card-stack"><article class="flashcard"><div class="card-meta"><span class="card-tag">${esc(deck?deck.subject+' · '+deck.chapter:'')}</span><span>${esc(stateLabel)} · ${esc(recallEstimate)}</span></div>${dsReason?`<div class="ds-priority-note">Préparation DS · ${esc(dsReason.title)} · ${esc(dsReason.phase === 'new' ? 'découverte' : dsReason.phase === 'learning' || dsReason.phase === 'relearning' ? 'étape courte' : 'révision prévue')}</div>`:''}<div class="card-side-label">QUESTION</div>${cardSideHTML(card,'question')}${reviewRevealed?`<hr class="separator"><div class="card-side-label">RÉPONSE</div>${cardSideHTML(card,'answer')}`:''}</article></div>
   ${reviewRevealed?`<div class="rating-grid"><button class="rating-button again" data-action="rate" data-rating="again"><strong>Encore</strong><small>${nextIntervalPreview(card,'again')}</small></button><button class="rating-button hard" data-action="rate" data-rating="hard"><strong>Difficile</strong><small>${nextIntervalPreview(card,'hard')}</small></button><button class="rating-button good" data-action="rate" data-rating="good"><strong>Bien</strong><small>${nextIntervalPreview(card,'good')}</small></button><button class="rating-button easy" data-action="rate" data-rating="easy"><strong>Facile</strong><small>${nextIntervalPreview(card,'easy')}</small></button></div>`:`<button class="primary-button reveal-button" data-action="reveal">Afficher la réponse ↓</button>`}`);
 }
 
@@ -665,12 +744,17 @@ function fsrsStatesForCard(card, now = Date.now()) {
   return FSRS.nextStates(memory, schedulerElapsedDays(card.lastReviewedAt, now), schedulerSettings.desiredRetention);
 }
 
-function randomFuzzFactor() {
-  try {
-    const array = new Uint32Array(1);
-    crypto.getRandomValues(array);
-    return array[0] / 4294967296;
-  } catch { return Math.random(); }
+function cardFuzzFactor(card) {
+  // Stable uniform-looking jitter keyed by card id and review count. Anki also
+  // seeds fuzz per card/repetition; this JS hash keeps retries deterministic,
+  // but is not Rust StdRng and is not bit-for-bit equivalent to Anki's seed.
+  const text = `${String(card?.id || '')}:${Math.max(0, Number(card?.totalReviews) || 0) + 1}`;
+  let x = 2166136261;
+  for (let i = 0; i < text.length; i += 1) x = Math.imul(x ^ text.charCodeAt(i), 16777619);
+  x = (x + 0x6D2B79F5) >>> 0;
+  let t = Math.imul(x ^ (x >>> 15), x | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 }
 
 function intervalLabel(days) {
@@ -776,7 +860,7 @@ function fsrsSchedulerAnswer(card, rating, now = Date.now()) {
   const states = fsrsStatesForCard(card, now);
   const selected = states[rating];
   if (!selected) throw new Error('Réponse de révision inconnue.');
-  const fuzzFactor = randomFuzzFactor();
+  const fuzzFactor = cardFuzzFactor(card);
   const previousDueAt = Number(card.dueAt) || 0;
   const previousInterval = Number(card.interval) || 0;
   const responseMs = Math.max(0, now - (reviewStartedAt || now));
@@ -987,8 +1071,8 @@ function renderBulkForm(selectedDeck) {
   const example = `#FLASHCARDS\n#SUBJECT: Physique-chimie\n#CHAPTER: Les ondes\n##CARD\nQ: Qu'est-ce qu'une onde mécanique ?\nA: La propagation d'une perturbation dans un milieu matériel, sans transport global de matière.\nTAGS: définition; cours\n##CARD\nQ: ...\nA: ...`;
   const prefill = subject || chapter ? `#FLASHCARDS\n#SUBJECT: ${subject || 'Matière'}\n#CHAPTER: ${chapter || 'Chapitre'}\n\n` : '';
   return `<form id="bulk-card-form" class="form-card">
-    <div class="field"><label for="bulk-text">Flashcards au format FLASH v6.3 (compatible FLASH 6.3)</label><textarea class="large" id="bulk-text" name="bulkText" required placeholder="${esc(example)}">${esc(prefill)}</textarea><small>Colle ici la sortie de ton IA. Les champs Q et A peuvent contenir plusieurs lignes.</small></div>
-    <div class="format-box"><div style="display:flex;align-items:center;justify-content:space-between;gap:9px"><strong style="font-size:11px">Format standard FLASH v6.3</strong><button class="section-link" type="button" data-action="copy-format">Copier le prompt IA</button></div><pre>#FLASHCARDS
+    <div class="field"><label for="bulk-text">Flashcards au format FLASH V7 (import V6 compatible)</label><textarea class="large" id="bulk-text" name="bulkText" required placeholder="${esc(example)}">${esc(prefill)}</textarea><small>Colle ici la sortie de ton IA. Les champs Q et A peuvent contenir plusieurs lignes.</small></div>
+    <div class="format-box"><div style="display:flex;align-items:center;justify-content:space-between;gap:9px"><strong style="font-size:11px">Format standard FLASH V7</strong><button class="section-link" type="button" data-action="copy-format">Copier le prompt IA</button></div><pre>#FLASHCARDS
 #SUBJECT: Matière
 #CHAPTER: Chapitre
 ##CARD
@@ -1001,7 +1085,7 @@ A: Autre réponse</pre></div>
     <div class="notice"><span>ⓘ</span><span>La matière et le chapitre suffisent : toutes les cartes correspondantes sont regroupées automatiquement. Les médias se joignent ensuite depuis l'éditeur manuel.</span></div>
     <div class="form-actions"><button class="primary-button" type="submit">Importer les flashcards</button><button class="secondary-button" type="button" data-action="show-manual">Créer manuellement</button></div>
   </form>
-  <section class="section"><div class="section-head"><h2>Comment utiliser l'IA ?</h2></div><div class="form-card"><p class="inline-note">1. Copie le prompt FLASH v6.3 avec le bouton ci-dessus.</p><p class="inline-note">2. Colle-le dans ChatGPT, puis ajoute ton cours à la fin.</p><p class="inline-note">3. Demande à l'IA de respecter exactement le format.</p><p class="inline-note" style="margin-bottom:0">4. Copie le résultat complet et colle-le ici.</p></div></section>`;
+  <section class="section"><div class="section-head"><h2>Comment utiliser l'IA ?</h2></div><div class="form-card"><p class="inline-note">1. Copie le prompt FLASH V7 avec le bouton ci-dessus.</p><p class="inline-note">2. Colle-le dans ChatGPT, puis ajoute ton cours à la fin.</p><p class="inline-note">3. Demande à l'IA de respecter exactement le format.</p><p class="inline-note" style="margin-bottom:0">4. Copie le résultat complet et colle-le ici.</p></div></section>`;
 }
 
 function parseFlashText(text){
@@ -1101,7 +1185,7 @@ function bindCreateForm() {
   if (bulkForm) bulkForm.addEventListener('submit', async (event) => {
     event.preventDefault();
     const parsed = parseFlashText(new FormData(bulkForm).get('bulkText'));
-    if (!parsed.cards.length) return showToast('Aucune carte valide trouvée. Vérifie le format FLASH v6.3.');
+    if (!parsed.cards.length) return showToast('Aucune carte valide trouvée. Vérifie le format FLASH V7.');
     try {
       const decks = new Map();
       for (const item of parsed.cards) {
@@ -1167,14 +1251,14 @@ async function renderSettings() {
       <div class="stat-grid"><div class="stat-card"><div class="stat-value">${total}</div><div class="stat-label">Cartes au total</div></div><div class="stat-card"><div class="stat-value">${totalReviews}</div><div class="stat-label">Révisions cumulées</div></div><div class="stat-card"><div class="stat-value">${reviewedToday}</div><div class="stat-label">Révisées aujourd'hui</div></div></div>
       <div class="form-card"><div class="stats-row"><strong>À réviser maintenant</strong><b style="color:var(--blue)">${due}</b></div><div class="stats-row"><span>Nouvelles cartes</span><strong>${newCards}</strong></div><div class="stats-row"><span>En cours d'apprentissage</span><strong>${learning}</strong></div><div class="stats-row" style="border:0"><span>Bien maîtrisées</span><strong style="color:var(--green)">${mastered}</strong></div><div class="progress-track"><div class="progress-fill" style="width:${total ? Math.round(mastered / total * 100) : 0}%"></div></div></div>
     </section>
-    <section class="section settings-section"><div class="section-head"><h2>Planification FSRS</h2><span class="eyebrow">MÉMOIRE</span></div><div class="form-card"><div class="stats-row"><span>Modèle</span><strong>FSRS-6 · référence Anki 6.6.2</strong></div><div class="field"><label for="desired-retention">Rétention recherchée : <strong id="retention-value">${Math.round(schedulerSettings.desiredRetention * 100)} %</strong></label><input id="desired-retention" type="range" min="70" max="97" step="1" value="${Math.round(schedulerSettings.desiredRetention * 100)}"><small>90 % est la valeur de départ recommandée. Une valeur plus élevée entraîne des révisions plus rapprochées.</small></div><div class="field"><label for="ds-retention">Rétention visée le jour du DS : <strong id="ds-retention-value">${Math.round(schedulerSettings.dsRetention * 100)} %</strong></label><input id="ds-retention" type="range" min="75" max="98" step="1" value="${Math.round(schedulerSettings.dsRetention * 100)}"><small>Cible distincte du calendrier FSRS. FLASH cherche à revoir à temps les cartes du programme dont le rappel prévu serait inférieur à ce seuil.</small></div><div class="stats-row"><span>Début du jour de révision</span><strong>${String(schedulerSettings.dayRolloverHour).padStart(2,'0')}:00</strong></div><button class="primary-button" data-action="save-scheduler-config">Enregistrer le réglage</button><p class="inline-note">Les étapes courtes sont alignées sur le fonctionnement Anki : 1 min puis 10 min pour l’apprentissage, et 10 min pour le réapprentissage. Les paramètres sont les valeurs de référence FSRS-6. Le journal complet est conservé localement ; l’optimisation personnelle des poids n’est pas encore intégrée : FLASH utilise les poids de référence, comme une installation Anki neuve sans historique optimisé. La préparation DS utilise une cible distincte sans modifier l’état FSRS normal.</p></div></section>
+    <section class="section settings-section"><div class="section-head"><h2>Planification FSRS</h2><span class="eyebrow">MÉMOIRE</span></div><div class="form-card"><div class="stats-row"><span>Modèle</span><strong>FSRS-6 · poids de référence 6.6.2</strong></div><div class="field"><label for="desired-retention">Rétention recherchée : <strong id="retention-value">${Math.round(schedulerSettings.desiredRetention * 100)} %</strong></label><input id="desired-retention" type="range" min="70" max="97" step="1" value="${Math.round(schedulerSettings.desiredRetention * 100)}"><small>90 % est la valeur de départ recommandée. Une valeur plus élevée entraîne des révisions plus rapprochées.</small></div><div class="field"><label for="ds-retention">Rétention visée le jour du DS : <strong id="ds-retention-value">${Math.round(schedulerSettings.dsRetention * 100)} %</strong></label><input id="ds-retention" type="range" min="75" max="98" step="1" value="${Math.round(schedulerSettings.dsRetention * 100)}"><small>Cible distincte du calendrier FSRS. FLASH cherche à revoir à temps les cartes du programme dont le rappel prévu serait inférieur à ce seuil.</small></div><div class="stats-row"><span>Début du jour de révision</span><strong>${String(schedulerSettings.dayRolloverHour).padStart(2,'0')}:00</strong></div><button class="primary-button" data-action="save-scheduler-config">Enregistrer le réglage</button><p class="inline-note">Les étapes courtes sont alignées sur le fonctionnement Anki : 1 min puis 10 min pour l’apprentissage, et 10 min pour le réapprentissage. Les paramètres sont les valeurs de référence FSRS-6. Le journal des réponses est conservé localement. FLASH utilise les 21 poids de référence du modèle FSRS-6 ; il ne possède pas encore l'optimiseur personnel d'Anki. Le port JavaScript suit les équations et les transitions ciblées, mais n'est pas le binaire Rust officiel et ne promet pas une parité bit à bit. La campagne DS est une prévision distincte qui ne modifie ni stabilité, ni difficulté, ni échéance FSRS.</p></div></section>
     <section class="section settings-section"><div class="section-head"><h2>Stockage sur cet iPhone</h2><span class="storage-status ${dbCheck ? 'ok' : 'bad'}">${dbCheck ? 'Vérifié' : 'À vérifier'}</span></div>
       <div class="form-card"><div class="stats-row"><span>Base de données locale</span><strong>${dbCheck ? 'IndexedDB actif' : 'Indisponible'}</strong></div><div class="stats-row"><span>Cartes enregistrées</span><strong>${total}</strong></div><div class="stats-row"><span>Fichiers médias</span><strong>${media.length} · ${formatBytes(mediaBytes)}</strong></div><div class="stats-row"><span>Journal des révisions</span><strong>${reviewLogCount} événements</strong></div><div class="stats-row"><span>Stockage navigateur utilisé</span><strong>${browserUsage}</strong></div><div class="stats-row" style="border:0"><span>Protection contre l'éviction</span><strong>${esc(persistedText)}</strong></div>
       <p class="inline-note">Chaque carte est enregistrée dans IndexedDB, le stockage local de Safari pour cette application. Le test ci-dessus écrit une donnée temporaire puis la relit depuis la base locale. Aucune carte ni aucun média n'est envoyé à un serveur. iOS garde toutefois le contrôle du stockage du navigateur : une suppression des données Safari ou du site peut effacer les cartes. Une sauvegarde reste indispensable.</p>
       <div class="form-actions"><button class="secondary-button" data-action="verify-storage">Vérifier le stockage</button></div></div>
     </section>
     <section class="section settings-section"><div class="section-head"><h2>Sauvegardes</h2></div><div class="form-card"><p class="inline-note">La sauvegarde inclut les cartes, leur progression et les fichiers audio, images et vidéos. Conserve le fichier exporté dans l'app Fichiers ou sur un autre support.</p><div class="form-actions" style="margin-top:15px"><button class="primary-button" data-action="export-backup">Exporter ma sauvegarde</button><button class="secondary-button" data-action="import-backup">Importer une sauvegarde</button></div></div></section>
-    <section class="section settings-section"><div class="section-head"><h2>À propos</h2></div><div class="form-card"><div class="stats-row"><span>Version</span><strong>FLASH 6.3.0</strong></div><div class="stats-row"><span>Algorithme</span><strong>FSRS-6 · réf. Anki 6.6.2 · port JS</strong></div><div class="stats-row"><span>Mode hors ligne</span><strong style="color:var(--green)">Disponible après installation</strong></div><div class="stats-row" style="border:0"><span>Serveur de données</span><strong>Aucun</strong></div></div></section>
+    <section class="section settings-section"><div class="section-head"><h2>À propos</h2></div><div class="form-card"><div class="stats-row"><span>Version</span><strong>FLASH 7.0.0</strong></div><div class="stats-row"><span>Algorithme</span><strong>FSRS-6.6.2 · port JavaScript f32</strong></div><div class="stats-row"><span>Mode hors ligne</span><strong style="color:var(--green)">Disponible après installation</strong></div><div class="stats-row" style="border:0"><span>Serveur de données</span><strong>Aucun</strong></div></div></section>
     <section class="section"><button class="danger-button" data-action="erase-all">Supprimer toutes mes données</button></section>`);
   const retention = document.getElementById('desired-retention');
   retention?.addEventListener('input', () => { const output = document.getElementById('retention-value'); if (output) output.textContent = `${retention.value} %`; });
@@ -1354,7 +1438,7 @@ main.addEventListener('click', async (event) => {
     else if (action === 'review-setup') { reviewEarlyIds.clear();reviewStartedCardId=null;reviewStartedAt=0;reviewMode='spaced';reviewSetup=true;window.__flashReviewFilter=null;reviewRevealed=false;reviewOrder=[];activeReviewCardId=null;view='review';renderReview();document.querySelectorAll('.nav-item').forEach(b=>b.classList.toggle('active',b.dataset.view==='review')); }
     else if(action==='toggle-subject'){const sub=button.dataset.subject;expandedSubjects.has(sub)?expandedSubjects.delete(sub):expandedSubjects.add(sub);renderLibrary();}
     else if(action==='delete-subject'){await deleteSubject(button.dataset.subject);}
-    else if(action==='save-exam'){const date=document.getElementById('exam-date')?.value||'';if(!date)return showToast('Choisis une date pour ce DS.');if(date<localDateInputValue())return showToast('La date du DS doit être aujourd’hui ou dans le futur.');const scopes=collectScopes('exam');const title=String(document.getElementById('exam-title')?.value||'').trim().slice(0,60)||'Devoir surveillé';const plan={id:uid(),date,title,scopes,allSubjects:scopes.length===0};examPlans.push(plan);await dbPut('settings',{key:'examPlans',value:examPlans});showToast('DS ajouté au suivi.');renderReview();}
+    else if(action==='save-exam'){const date=document.getElementById('exam-date')?.value||'';if(!date)return showToast('Choisis une date pour ce DS.');if(date<localDateInputValue())return showToast('La date du DS doit être aujourd’hui ou dans le futur.');const scopes=collectScopes('exam');const title=String(document.getElementById('exam-title')?.value||'').trim().slice(0,60)||'Devoir surveillé';const plan={id:uid(),date,title,scopes,allSubjects:scopes.length===0,campaignVersion:'fsrs6-projection-v1',createdAt:Date.now()};examPlans.push(plan);await dbPut('settings',{key:'examPlans',value:examPlans});showToast('Programme DS créé. La projection sera recalculée après chaque réponse.');renderReview();}
     else if(action==='save-scheduler-config'){const input=document.getElementById('desired-retention');const dsInput=document.getElementById('ds-retention');schedulerSettings=normalizeSchedulerSettings({...schedulerSettings,desiredRetention:Number(input?.value||90)/100,dsRetention:Number(dsInput?.value||95)/100});await dbPut('settings',{key:'schedulerConfig',value:schedulerSettings});await refreshData();showToast(`Rétention recherchée : ${Math.round(schedulerSettings.desiredRetention*100)} %.`);renderSettings();}
     else if(action==='delete-exam'){examPlans=examPlans.filter(plan=>plan.id!==button.dataset.id);await dbPut('settings',{key:'examPlans',value:examPlans});showToast('DS supprimé.');renderReview();}
     else if(action==='review-exam'){const plan=examPlans.find(item=>item.id===button.dataset.id);if(!plan)return;const cards=scopeCards(plan.scopes||[],Boolean(plan.allSubjects));if(!cards.length)return showToast('Aucune carte dans le programme de ce DS.');window.__flashReviewFilter=null;view='review';document.querySelectorAll('.nav-item').forEach(b=>b.classList.toggle('active',b.dataset.view==='review'));startSpacedSession(cards);}
@@ -1419,7 +1503,7 @@ async function init() {
     updateConnectionState();
     render();
     if ('serviceWorker' in navigator && location.protocol === 'https:') {
-      navigator.serviceWorker.register('./sw.js?v=6.3.0', { updateViaCache: 'none' }).catch((error) => console.warn('Service worker non enregistré :', error));
+      navigator.serviceWorker.register('./sw.js?v=7.0.0', { updateViaCache: 'none' }).catch((error) => console.warn('Service worker non enregistré :', error));
     }
     if (navigator.storage?.persist) {
       try { storagePersisted = await navigator.storage.persist(); } catch { storagePersisted = false; }

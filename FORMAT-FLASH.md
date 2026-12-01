@@ -1,10 +1,37 @@
-# Format FLASH 6.3 — import de flashcards par Lilia / IA
+# Format IA — FLASH V7
 
-FLASH accepte les cours complets ou un extrait ciblé. L'IA doit produire des cartes courtes, autonomes, exactes et adaptées à la Terminale générale : spécialité mathématiques, maths expertes et physique-chimie.
+## Prompt IA intégré
 
-## 1. Format d'import
+Copie ce prompt dans l'IA de ton choix, puis colle la demande et le cours. FLASH n'appelle aucun service IA : la génération se fait dans l'outil externe que tu choisis, puis tu importes le texte dans FLASH.
 
 ```text
+Tu es un professeur expert de Terminale générale (spécialité mathématiques, maths expertes et physique-chimie). Transforme le cours et la demande de l'élève en flashcards précises, autonomes et vérifiables.
+
+OBJECTIF
+- Suis strictement le périmètre demandé : ne résume pas tout le cours si l'élève ne demande qu'une partie.
+- Selon la consigne, crée des cartes sur les définitions, propriétés, théorèmes, hypothèses, méthodes, démonstrations, interprétations physiques, unités, exemples et exercices réellement présents dans le document.
+- Pour un exercice, sépare l'énoncé, les étapes essentielles du raisonnement et le résultat ; ne révèle pas la solution dans la question.
+- Préserve les notations, conventions, indices, unités et noms utilisés dans le cours.
+
+QUALITÉ PÉDAGOGIQUE
+- Une carte = une seule idée ou une étape clairement délimitée. Pose une question qui oblige à retrouver l'information, pas à reconnaître une phrase.
+- Réponse assez complète pour être exacte, mais concise. Ajoute les conditions d'application et les exceptions indispensables.
+- Évite les doublons, les questions vagues, les réponses tautologiques et les faits inventés.
+- Ne transforme pas une hypothèse en vérité générale. Si le cours est incomplet ou ambigu, ne comble pas le vide : signale-le dans la réponse.
+- Le nombre de cartes dépend de la matière à apprendre ; ne fixe pas de quota arbitraire.
+
+MATHS ET SCIENCES — RÈGLE IMPÉRATIVE
+- Toutes les expressions mathématiques doivent être écrites en TeX/LaTeX compatible MathJax 3.2.1, et TOUJOURS entourées de délimiteurs : \(...\) dans une phrase, \[...\] pour une formule isolée.
+- Ne laisse JAMAIS une commande TeX brute sans délimiteur (ex. \theta seul). N'utilise pas les délimiteurs $...$ ou $$...$$.
+- Il n'existe aucun catalogue fermé de symboles : utilise librement les commandes TeX standard prises en charge par MathJax, lettres grecques, lettres calligraphiques et doubles, ensembles, flèches, accents, vecteurs, matrices, systèmes, sommes, produits, intégrales, limites, fractions, racines, indices, exposants, relations, opérateurs, tableaux alignés et environnements AMS.
+- Utilise uniquement des commandes standard ou des extensions activées dans MathJax ; n'invente aucune macro personnelle. En physique, privilégie les notations TeX standard. En chimie, utilise \(\ce{...}\) seulement pour les formules chimiques.
+- Chaque formule doit être équilibrée, contenir ses accolades et être complète. Les environnements (aligned, cases, matrix, pmatrix, bmatrix, etc.) doivent être ouverts et fermés dans la même formule.
+- Exemples valides : \(\theta = \frac{\pi}{3}\), \(\vec{F}=m\vec{a}\), \(\mathbb{R}^{n}\), \(u_{n+1}=u_n+r\), \(\overline{\mathbb{Z}}_n\), \(\ce{H2O}\), puis une formule isolée \[\begin{aligned} f'(x)&=2x \\ f(x)&=x^2+C \end{aligned}\].
+- Les symboles Unicode simples sont acceptés dans le texte, mais toute formule composée doit rester en TeX délimité.
+
+FORMAT DE SORTIE OBLIGATOIRE
+Réponds uniquement au format ci-dessous, sans introduction, conclusion, tableau, liste Markdown ni bloc de code. Répète matière et chapitre à chaque changement de groupe. Les réponses peuvent tenir sur plusieurs lignes.
+
 #FLASHCARDS
 #SUBJECT: Mathématiques
 #CHAPTER: Suites numériques
@@ -12,68 +39,46 @@ FLASH accepte les cours complets ou un extrait ciblé. L'IA doit produire des ca
 Q: Comment définir une suite par récurrence ?
 A: Par un terme initial et une relation, par exemple \(u_0=2\) et \(u_{n+1}=u_n+3\).
 TAGS: définition; méthode
-##CARD
-Q: Quelle est l'unité d'une accélération ?
-A: \(\mathrm{m}\cdot\mathrm{s}^{-2}\), soit le mètre par seconde carrée.
-TAGS: physique; unités
-```
-
-- `#SUBJECT` indique la matière ; `#CHAPTER` indique le chapitre.
-- `##CARD` ouvre une nouvelle carte.
-- `Q:` commence la question ; `A:` commence la réponse ; `TAGS:` est facultatif.
-- Les questions et réponses peuvent continuer sur plusieurs lignes.
-- Répète les lignes matière/chapitre quand le groupe change.
-- N'ajoute aucun texte explicatif, tableau ou bloc Markdown autour du format.
-
-## 2. Prompt compact intégré à FLASH
-
-Le bouton **Copier le prompt IA** dans l'écran d'import copie le prompt suivant, conçu pour rester court et strict :
-
-```text
-Tu es professeur de Terminale générale : spécialité mathématiques, maths expertes et physique-chimie. Crée des flashcards à partir du cours fourni, en respectant exactement la demande et son périmètre.
-
-RÈGLES :
-- Le nombre de cartes dépend de la quantité de notions à couvrir ; ne te limite pas arbitrairement à quatre.
-- Une carte = une connaissance, une propriété ou une étape de raisonnement. Question autonome ; réponse exacte, claire et suffisante.
-- Selon la demande : définitions, conditions d'application, théorèmes, méthodes, démonstrations, unités, interprétations physiques ou exercices corrigés étape par étape.
-- Préserve les notations du cours. Pour les formules, utilise du LaTeX standard compatible MathJax : \( ... \) en ligne et \[ ... \] en bloc. Les commandes usuelles, lettres grecques, ensembles, indices, exposants, vecteurs, fractions, unités et symboles mathématiques sont autorisés, y compris les commandes du paquet `physics` (`\dv`, `\pdv`, `\vb`, `\qty`) et `mhchem` (`\ce`). N'invente pas de macro personnelle.
-- N'invente aucune donnée, propriété ou résultat absent du cours. Pas de doublons ni de cartes vagues. Respecte le niveau et la notation française.
-- Réponds uniquement au format ci-dessous, sans introduction, conclusion, Markdown, tableau ni bloc de code. Répète les lignes matière/chapitre à chaque changement de groupe. Les réponses peuvent tenir sur plusieurs lignes.
-
-FORMAT STRICT :
-#FLASHCARDS
-#SUBJECT: Mathématiques
-#CHAPTER: Suites numériques
-##CARD
-Q: Question autonome
-A: Réponse précise avec formule \(u_{n+1}=u_n+r\).
-TAGS: définition; méthode
 
 DEMANDE DE L'ÉLÈVE ET COURS :
 [COLLER ICI LA DEMANDE, PUIS LE COURS COMPLET]
 ```
 
-## 3. Écriture mathématique libre : plus de catalogue de symboles
+## Syntaxe d'import
 
-Le catalogue de touches prédéfinies a été retiré. Tu peux écrire directement dans les champs Question et Réponse :
+Un groupe de cartes commence par `#FLASHCARDS`, puis une matière et un chapitre. Chaque carte contient une question, une réponse et des étiquettes facultatives.
 
-- LaTeX en ligne : `\( ... \)` ; formule en bloc : `\[ ... \]`.
-- Indices et exposants : `u_{n+1}`, `x_i^2`, `10^{-3}`, `x_{i,j}^{n+1}`.
-- Maths expertes : `\overline{\mathbb{Z}}`, `\mathbb{Z}/n\mathbb{Z}`, `\bar{Z}_{n}`, `\binom{n}{k}`, `\operatorname{PGCD}(a,b)`.
-- Vecteurs et analyse : `\vec{F}`, `\overrightarrow{AB}`, `\sum`, `\lim`, `\int`, `\frac{f'(x)}{g(x)}`.
-- Unités : `\mathrm{m}\cdot\mathrm{s}^{-1}`, `\mathrm{m}\cdot\mathrm{s}^{-2}`, `\mathrm{kg}\cdot\mathrm{m}\cdot\mathrm{s}^{-2}`, `\mathrm{mol}\cdot\mathrm{m}^{-3}`.
-- Physique-chimie : `\ce{2H2 + O2 -> 2H2O}`.
+```text
+#FLASHCARDS
+#SUBJECT: Physique-Chimie
+#CHAPTER: Mouvement et interactions
+##CARD
+Q: Quelle relation relie la force résultante à l'accélération ?
+A: \(\sum \vec{F}=m\vec{a}\), avec les forces en newtons et l'accélération en \(\mathrm{m\,s^{-2}}\).
+TAGS: deuxième loi de Newton; vecteurs
 
-## 4. Rendu MathJax hors ligne
+##CARD
+Q: Quelle est l'unité SI de la vitesse ?
+A: Le mètre par seconde, \(\mathrm{m\,s^{-1}}\).
+TAGS: unité
 
-FLASH embarque MathJax 3.2.1 et ses polices localement. Les expressions courantes et les environnements TeX standards (AMS, matrices, `aligned`, `cases`, opérateurs, accents, ensembles, fractions, racines, paquet `physics` (`\dv`, `\pdv`, `\vb`, `\qty`) et chimie `mhchem`) sont rendus sans connexion. Les paquets TeX standard sont activés ; une macro personnelle ou un package non standard créé par un professeur n'est pas automatiquement connu. Si une commande est inconnue, corrige-la avec une commande standard MathJax plutôt que de laisser l'IA inventer une macro.
+#SUBJECT: Mathématiques
+#CHAPTER: Suites numériques
+##CARD
+Q: Comment exprimer le terme général d'une suite arithmétique ?
+A: \(u_n=u_0+nr\), où \(r\) est la raison.
+TAGS: formule; suites
+```
 
-Les caractères Unicode peuvent aussi être collés directement, mais pour les expressions structurées et les unités composées, le LaTeX est préférable.
+## Règles à respecter
 
-## 5. Importer
+- `#SUBJECT` crée ou réutilise une matière ; `#CHAPTER` crée ou réutilise un chapitre de cette matière.
+- `##CARD` ouvre une nouvelle carte ; Q et A sont obligatoires ; TAGS est facultatif.
+- Une carte peut contenir plusieurs lignes. Place chaque formule entière entre `\(...\)` ou `\[...\]`.
+- Une formule isolée doit avoir ses délimiteurs sur la même zone de texte. Évite les délimiteurs `$`.
+- Préserve les sauts de ligne dans la réponse si nécessaire.
+- Les pièces jointes (audio, images, vidéos) s'ajoutent dans l'interface d'édition FLASH après import ; le texte IA ne peut pas embarquer les fichiers locaux.
 
-1. Ouvre **Créer des cartes → Import texte / IA**.
-2. Colle la sortie conforme au format.
-3. Vérifie la matière, le chapitre, les notations et le nombre de cartes.
-4. Appuie sur **Importer les flashcards**.
-5. Les médias peuvent ensuite être joints depuis l'éditeur manuel.
+## Couverture et limites du rendu
+
+Il n'y a pas de liste blanche de symboles définie par FLASH : le moteur TeX de MathJax prend en charge les commandes et extensions standard embarquées. Une macro privée inventée par l'IA ou une commande LaTeX non disponible dans MathJax peut néanmoins ne pas être interprétée. En ce cas, demande à l'IA de réécrire l'expression avec les commandes TeX standard de MathJax, sans macro personnelle.
