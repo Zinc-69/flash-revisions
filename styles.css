@@ -668,3 +668,20 @@ h3 { font-size: 16px; line-height: 1.3; }
   .campaign-timeline { grid-template-columns:1fr; }
   .campaign-metrics span { font-size:9px; }
 }
+
+
+/* FLASH V8 — interface pédagogique, hiérarchie et lisibilité */
+:root{--bg:#0b111b;--panel:#121c29;--panel-2:#182537;--panel-3:#203149;--line:rgba(177,198,224,.15);--text:#edf3fb;--muted:#a3b1c3;--blue:#a8c8ed;--blue-strong:#729bc8;--blue-soft:rgba(130,170,215,.13)}
+body{background:#0b111b;color:var(--text);letter-spacing:0}
+.topbar{background:rgba(11,17,27,.94);border-bottom:1px solid var(--line)}
+.main-content{max-width:980px;margin:0 auto;padding-top:30px;padding-bottom:calc(112px + env(safe-area-inset-bottom))}
+.page-heading{align-items:flex-end;margin-bottom:22px;gap:14px}.page-heading h1{font-size:clamp(28px,6vw,38px);letter-spacing:-.045em;line-height:1.08}.subtitle{font-size:14px;line-height:1.55;color:#aab8ca}
+.section h2{font-size:18px;letter-spacing:-.02em}.eyebrow,.card-side-label{letter-spacing:.11em;font-size:10px}
+.form-card,.library-deck,.exam-item,.flashcard{background:#121c29;border-color:var(--line);box-shadow:0 10px 28px rgba(0,0,0,.12)}
+.field label,.field-label{font-size:12px;color:#c5d3e4}.field input,.field textarea,.field select,.search-input{font-size:16px;line-height:1.45;background:#0d1622;border-color:rgba(177,198,224,.2)}
+.field textarea{min-height:120px}.primary-button,.secondary-button,.ghost-button,.danger-button{min-height:43px;padding:11px 16px;font-size:13px;border-radius:12px}
+.subject-folder{padding:15px 17px;border-radius:15px;background:#131f2e}.chapter-line{display:flex;align-items:center;gap:8px;margin:7px 0 7px 16px}.chapter-folder{margin:0;width:auto;flex:1;min-width:0;padding:12px 14px;border-radius:12px;background:#101a27}.chapter-folder strong{font-size:13px}.chapter-folder small{font-size:11px}.suspend-toggle{flex:0 0 36px;width:36px;height:36px}.is-suspended{opacity:.62;filter:saturate(.55)}.is-suspended .deck-info strong{text-decoration:line-through;text-decoration-color:rgba(190,205,225,.45)}
+.library-deck{padding:13px;margin:9px 0}.library-deck-top{align-items:center}.card-row-text,.deck-info strong{line-height:1.45}.mini-button{width:35px;height:35px;background:#1a293b}.rating-grid{gap:9px}.rating-button{min-height:72px;border-radius:15px}.flashcard{border-radius:22px;padding:clamp(20px,4vw,32px)}.card-question,.card-answer{font-size:clamp(19px,4vw,25px);line-height:1.62}.bottom-nav{max-width:980px}.nav-item{font-size:12px;min-height:58px}.empty-state{padding:34px 20px}.inline-note{font-size:12px;line-height:1.65}
+button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid #9fc5f1;outline-offset:2px}
+@media(max-width:600px){.main-content{padding-left:17px;padding-right:17px}.page-heading{align-items:flex-start}.form-actions>*{flex:1 1 auto}.rating-button small{font-size:11px}}
+.card-text{font-size:clamp(19px,4vw,25px);line-height:1.62;color:var(--text);overflow-wrap:anywhere}.card-text p{margin:0 0 1em}.card-text p:last-child{margin-bottom:0}

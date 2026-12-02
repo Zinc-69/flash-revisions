@@ -1,6 +1,6 @@
 /* Offline worker: keeps the personalized FSRS fit away from the review UI. */
 'use strict';
-importScripts('./fsrs-optimizer.js?v=7.1.0');
+importScripts('./fsrs-optimizer.js?v=8.0.0');
 self.onmessage = (event) => {
   const logs = Array.isArray(event.data?.reviewLogs) ? event.data.reviewLogs : [];
   const numRelearningSteps = Math.max(1, Math.min(4, Math.trunc(Number(event.data?.numRelearningSteps) || 1)));

@@ -1,4 +1,3 @@
-FLASH 7.1.1
-Correctif critique MathJax : retrait du package physics non embarqué par le bundle tex-chtml-full.
-Le bundle MathJax 3.2.1 full comprend les extensions TeX sauf physics et colorv2.
-Aucune migration IndexedDB ; les cartes existantes restent inchangées.
+FLASH 8.0.0
+Refonte ergonomique et gestion de suspension réversible des cartes et chapitres.
+Moteur FSRS-6 conservé, aucun changement de modèle ni remise à zéro des échéances.

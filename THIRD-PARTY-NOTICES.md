@@ -38,3 +38,6 @@ https://github.com/open-spaced-repetition/ts-fsrs/tree/main/packages/binding
 ## Runtime applicatif
 
 Aucun framework JS, serveur, service tiers, compte utilisateur ou clé API IA n'est requis. L'application utilise JavaScript natif et les API Web standard (IndexedDB, Service Worker, Web Worker, StorageManager, fichiers locaux).
+
+
+FLASH 8 conserve les composants FSRS/MathJax et notices de la base 7.1.1. Aucun code Anki supplémentaire n'a été copié dans cette version.

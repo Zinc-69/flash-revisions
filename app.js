@@ -1,4 +1,4 @@
-/* FLASH V7 — application de flashcards locale. Aucune donnée n'est envoyée sur un serveur. */
+/* FLASH V8 — application de flashcards locale. Aucune donnée n'est envoyée sur un serveur. */
 'use strict';
 
 const DB_NAME = 'flash-local-v5';
@@ -75,7 +75,7 @@ const ANKI_RNG = window.FLASH_ANKI_RNG;
 const FSRS_OPTIMIZER = window.FLASH_FSRS_OPTIMIZER;
 if (!FSRS || FSRS.VERSION !== 'FSRS-6.6.2-JS-f32') throw new Error('Le moteur FSRS-6.6.2 est introuvable.');
 if (!EXAM_CAMPAIGN || EXAM_CAMPAIGN.VERSION !== '1.0.0') throw new Error('Le planificateur de préparation DS est introuvable.');
-if (!MATH_DELIMITERS || !ANKI_RNG || !FSRS_OPTIMIZER) throw new Error('Un module de compatibilité FLASH V7.1 est introuvable.');
+if (!MATH_DELIMITERS || !ANKI_RNG || !FSRS_OPTIMIZER) throw new Error('Un module de compatibilité FLASH V8.1 est introuvable.');
 let schedulerSettings = { desiredRetention: 0.90, dsRetention: 0.95, learningSteps: [60, 600], relearningSteps: [600], dayRolloverHour: 4, maximumInterval: 36500, weights: Array.from(FSRS.DEFAULT_WEIGHTS), optimizerMeta: null, optimizerIgnoreBefore: '' };
 let optimizerBusy = false;
 let optimizerWorker = null;
@@ -219,7 +219,7 @@ async function refreshData({ refreshLogs = true } = {}) {
         for (const event of events) memory = FSRS.step(memory, Number(event.g), Math.max(0, Number(event.e) || 0), schedulerSettings.weights);
         card.fsrsStability = memory.stability;
         card.fsrsDifficulty = memory.difficulty;
-        card.memoryMigration = 'replayed-complete-history-v7';
+        card.memoryMigration = 'replayed-complete-history-v8';
       } else {
         card.memoryMigration = 'legacy-memory-preserved-incomplete-history';
       }
@@ -417,6 +417,8 @@ function buildExamCampaign(plan, now = Date.now()) {
   });
 }
 
+function isCardEnabled(card) { const deck = getDeck(card?.deckId); return card && card.suspended !== true && deck?.suspended !== true; }
+
 function getDueCards(now = Date.now()) {
   const filter = window.__flashReviewFilter;
   const entries = new Map();
@@ -424,7 +426,7 @@ function getDueCards(now = Date.now()) {
   const todayStart = schedulerDayStart(now);
   const todayKey = localDateInputValue(new Date(now));
   for (const card of allCards) {
-    if ((Number(card.dueAt) || 0) <= now && (!filter || filter.has(card.id))) {
+    if (isCardEnabled(card) && (Number(card.dueAt) || 0) <= now && (!filter || filter.has(card.id))) {
       entries.set(card.id, { card, sortAt: Number(card.dueAt) || 0, ds: false });
     }
   }
@@ -441,7 +443,7 @@ function getDueCards(now = Date.now()) {
     for (const task of campaign.tasks) {
       if (task.date !== todayKey) continue;
       const card = allCards.find(item => item.id === task.cardId);
-      if (!card || (filter && !filter.has(card.id))) continue;
+      if (!card || !isCardEnabled(card) || (filter && !filter.has(card.id))) continue;
       // Do not pull back a card already answered during the current Anki day.
       if (card.lastReviewedAt && schedulerDayStart(card.lastReviewedAt) >= todayStart) continue;
       const existing = entries.get(card.id);
@@ -717,15 +719,15 @@ function renderReview() {
 }
 
 function scopeCards(scopes, emptyMeansAll = true){
-  if (scopes === 'all' || scopes == null) return [...allCards];
-  if (Array.isArray(scopes) && scopes.length === 0) return emptyMeansAll ? [...allCards] : [];
+  if (scopes === 'all' || scopes == null) return allCards.filter(isCardEnabled);
+  if (Array.isArray(scopes) && scopes.length === 0) return emptyMeansAll ? allCards.filter(isCardEnabled) : [];
   if(typeof scopes==='string'){
-    if(scopes.startsWith('deck:')) return allCards.filter(card=>card.deckId===scopes.slice(5));
-    if(scopes.startsWith('subject:')) return allCards.filter(card=>getDeck(card.deckId)?.subject===scopes.slice(8));
-    return [...allCards];
+    if(scopes.startsWith('deck:')) return allCards.filter(card=>isCardEnabled(card)&&card.deckId===scopes.slice(5));
+    if(scopes.startsWith('subject:')) return allCards.filter(card=>isCardEnabled(card)&&getDeck(card.deckId)?.subject===scopes.slice(8));
+    return allCards.filter(isCardEnabled);
   }
   return allCards.filter(card=>{
-    const deck=getDeck(card.deckId); if(!deck) return false;
+    const deck=getDeck(card.deckId); if(!deck || !isCardEnabled(card)) return false;
     return scopes.some(scope=>scope.subject===(deck.subject || 'Sans matière') && (!scope.chapters?.length || scope.chapters.includes(deck.id)));
   });
 }
@@ -734,7 +736,7 @@ function cardAvailableInSession(card, now = Date.now()) { return (Number(card?.d
 
 function startSpacedSession(cardsOverride = null) {
   reviewStartedCardId = null; reviewStartedAt = 0;
-  const available = cardsOverride ? shuffleCards(cardsOverride) : getDueCards();
+  const available = cardsOverride ? shuffleCards(cardsOverride.filter(isCardEnabled)) : getDueCards();
   reviewOrder = available.map(card=>card.id);
   // Explicit DS-program sessions may review future-due cards once, without changing their stored due date.
   // getDueCards() is authoritative: a future normal dueAt can still be available through the DS overlay.
@@ -1036,7 +1038,7 @@ function renderLibrary(){
  const subjects=[...new Set(decks.map(d=>d.subject||'Sans matière'))].sort((a,b)=>a.localeCompare(b,'fr'));let html='';
  for(const subject of subjects){const rows=decks.filter(d=>(d.subject||'Sans matière')===subject);const expanded=expandedSubjects.has(subject)||!!q;
  html+=`<div class="subject-row"><button class="subject-folder" data-action="toggle-subject" data-subject="${esc(subject)}"><span class="folder-glyph">▰</span><span><strong>${esc(subject)}</strong><small>${rows.reduce((n,d)=>n+allCards.filter(c=>c.deckId===d.id).length,0)} cartes · ${rows.length} chapitres</small></span><b>${expanded?'−':'+'}</b></button><button class="mini-button subject-delete" data-action="delete-subject" data-subject="${esc(subject)}" aria-label="Supprimer la matière ${esc(subject)}" title="Supprimer toute cette matière">×</button></div>`;
- if(expanded)for(const d of rows){const cards=allCards.filter(c=>c.deckId===d.id);const due=cards.filter(c=>dueIds.has(c.id)).length;html+=`<button class="chapter-folder" data-action="open-deck" data-id="${esc(d.id)}"><span class="chapter-glyph">▤</span><span><strong>${esc(d.chapter)}</strong><small>${cards.length} cartes · ${due} à réviser</small></span><span>›</span></button>`;}
+ if(expanded)for(const d of rows){const cards=allCards.filter(c=>c.deckId===d.id);const due=cards.filter(c=>dueIds.has(c.id)).length;const off=d.suspended===true;html+=`<div class="chapter-line ${off?'is-suspended':''}"><button class="chapter-folder" data-action="open-deck" data-id="${esc(d.id)}"><span class="chapter-glyph">▤</span><span><strong>${esc(d.chapter)}</strong><small>${cards.length} cartes · ${off?'chapitre désactivé':`${due} à réviser`}</small></span><span>›</span></button><button class="mini-button suspend-toggle" data-action="toggle-deck-suspension" data-id="${esc(d.id)}" aria-label="${off?'Réactiver':'Désactiver'} ce chapitre" title="${off?'Réactiver':'Désactiver'} temporairement">${off?'▶':'Ⅱ'}</button></div>`;}
  }
  setMainHTML(`<div class="page-heading"><div><div class="eyebrow">TON ORGANISATION</div><h1>Bibliothèque.</h1><p class="subtitle">Matières → chapitres → flashcards.</p></div><button class="primary-button" data-view="create">＋ Ajouter</button></div><div class="search-row"><input class="search-input" id="library-search" type="search" placeholder="Rechercher…" value="${esc(libraryQuery)}"></div>${html||`<div class="empty-state"><h3>Ta bibliothèque est vide.</h3><p>Ajoute des cartes manuellement ou importe plusieurs chapitres avec l'IA.</p><button class="primary-button" data-view="create">Créer des cartes</button></div>`}`);
  const input=document.getElementById('library-search');input?.addEventListener('input',e=>{libraryQuery=e.target.value;const pos=e.target.selectionStart;renderLibrary();const n=document.getElementById('library-search');n.focus();n.setSelectionRange(pos,pos);});
@@ -1048,8 +1050,8 @@ function renderDeckDetail(deckId) {
   const cards = allCards.filter((card) => card.deckId === deckId);
   const dueCount = getDueCards().filter((card) => card.deckId === deckId).length;
   setMainHTML(`<div class="page-heading"><div><div class="eyebrow">${esc(deck.subject)}</div><h1>${esc(deck.chapter)}</h1><p class="subtitle">${cards.length} flashcard(s) · ${dueCount} disponible(s) maintenant.</p></div><button class="ghost-button" data-action="back-library">← Retour</button></div>
-    <div class="form-actions" style="margin-bottom:18px"><button class="primary-button" data-action="add-to-deck" data-id="${esc(deckId)}">＋ Ajouter une carte</button><button class="secondary-button" data-action="review-deck" data-id="${esc(deckId)}" ${dueCount ? '' : 'disabled'}>${dueCount ? `Réviser les ${dueCount} carte(s) disponibles` : 'Aucune carte disponible'}</button><button class="danger-button" data-action="delete-deck" data-id="${esc(deckId)}">Supprimer ce chapitre</button></div>
-    ${cards.length ? cards.map((card) => `<div class="library-deck"><div class="library-deck-top"><div class="deck-info"><strong>${esc(card.question.slice(0, 105))}${card.question.length > 105 ? '…' : ''}</strong><small>${card.repetitions || 0} réussite(s) · prochaine révision : ${dateLabel(card.dueAt)}</small></div><div class="mini-actions"><button class="mini-button" title="Modifier" data-action="edit-card" data-id="${esc(card.id)}">✎</button><button class="mini-button" title="Supprimer" data-action="delete-card" data-id="${esc(card.id)}">×</button></div></div></div>`).join('') : `<div class="empty-state"><div class="empty-icon">＋</div><h3>Ce chapitre est vide.</h3><p>Ajoute ta première question et sa réponse.</p></div>`}`);
+    <div class="form-actions" style="margin-bottom:18px"><button class="primary-button" data-action="add-to-deck" data-id="${esc(deckId)}">＋ Ajouter une carte</button><button class="secondary-button" data-action="toggle-deck-suspension" data-id="${esc(deckId)}">${deck.suspended===true?'Réactiver le chapitre':'Désactiver temporairement le chapitre'}</button><button class="secondary-button" data-action="review-deck" data-id="${esc(deckId)}" ${dueCount ? '' : 'disabled'}>${dueCount ? `Réviser les ${dueCount} carte(s) disponibles` : 'Aucune carte disponible'}</button><button class="danger-button" data-action="delete-deck" data-id="${esc(deckId)}">Supprimer ce chapitre</button></div>
+    ${cards.length ? cards.map((card) => `<div class="library-deck ${card.suspended===true?'is-suspended':''}"><div class="library-deck-top"><div class="deck-info"><strong>${esc(card.question.slice(0, 105))}${card.question.length > 105 ? '…' : ''}</strong><small>${card.suspended===true?'Désactivée · exclue des révisions':`${card.repetitions || 0} réussite(s) · prochaine révision : ${dateLabel(card.dueAt)}`}</small></div><div class="mini-actions"><button class="mini-button" title="${card.suspended===true?'Réactiver':'Désactiver'}" data-action="toggle-card-suspension" data-id="${esc(card.id)}">${card.suspended===true?'▶':'Ⅱ'}</button><button class="mini-button" title="Modifier" data-action="edit-card" data-id="${esc(card.id)}">✎</button><button class="mini-button" title="Supprimer" data-action="delete-card" data-id="${esc(card.id)}">×</button></div></div></div>`).join('') : `<div class="empty-state"><div class="empty-icon">＋</div><h3>Ce chapitre est vide.</h3><p>Ajoute ta première question et sa réponse.</p></div>`}`);
 }
 
 function renderCreate() {
@@ -1097,8 +1099,8 @@ function renderBulkForm(selectedDeck) {
   const example = `#FLASHCARDS\n#SUBJECT: Physique-chimie\n#CHAPTER: Les ondes\n##CARD\nQ: Qu'est-ce qu'une onde mécanique ?\nA: La propagation d'une perturbation dans un milieu matériel, sans transport global de matière.\nTAGS: définition; cours\n##CARD\nQ: ...\nA: ...`;
   const prefill = subject || chapter ? `#FLASHCARDS\n#SUBJECT: ${subject || 'Matière'}\n#CHAPTER: ${chapter || 'Chapitre'}\n\n` : '';
   return `<form id="bulk-card-form" class="form-card">
-    <div class="field"><label for="bulk-text">Flashcards au format FLASH V7 (import V6 compatible)</label><textarea class="large" id="bulk-text" name="bulkText" required placeholder="${esc(example)}">${esc(prefill)}</textarea><small>Colle ici la sortie de ton IA. Les champs Q et A peuvent contenir plusieurs lignes.</small></div>
-    <div class="format-box"><div style="display:flex;align-items:center;justify-content:space-between;gap:9px"><strong style="font-size:11px">Format standard FLASH V7</strong><button class="section-link" type="button" data-action="copy-format">Copier le prompt IA</button></div><pre>#FLASHCARDS
+    <div class="field"><label for="bulk-text">Flashcards au format FLASH V8 (import V6 compatible)</label><textarea class="large" id="bulk-text" name="bulkText" required placeholder="${esc(example)}">${esc(prefill)}</textarea><small>Colle ici la sortie de ton IA. Les champs Q et A peuvent contenir plusieurs lignes.</small></div>
+    <div class="format-box"><div style="display:flex;align-items:center;justify-content:space-between;gap:9px"><strong style="font-size:11px">Format standard FLASH V8</strong><button class="section-link" type="button" data-action="copy-format">Copier le prompt IA</button></div><pre>#FLASHCARDS
 #SUBJECT: Matière
 #CHAPTER: Chapitre
 ##CARD
@@ -1111,7 +1113,7 @@ A: Autre réponse</pre></div>
     <div class="notice"><span>ⓘ</span><span>La matière et le chapitre suffisent : toutes les cartes correspondantes sont regroupées automatiquement. Les médias se joignent ensuite depuis l'éditeur manuel.</span></div>
     <div class="form-actions"><button class="primary-button" type="submit">Importer les flashcards</button><button class="secondary-button" type="button" data-action="show-manual">Créer manuellement</button></div>
   </form>
-  <section class="section"><div class="section-head"><h2>Comment utiliser l'IA ?</h2></div><div class="form-card"><p class="inline-note">1. Copie le prompt FLASH V7 avec le bouton ci-dessus.</p><p class="inline-note">2. Colle-le dans ChatGPT, puis ajoute ton cours à la fin.</p><p class="inline-note">3. Demande à l'IA de respecter exactement le format.</p><p class="inline-note" style="margin-bottom:0">4. Copie le résultat complet et colle-le ici.</p></div></section>`;
+  <section class="section"><div class="section-head"><h2>Comment utiliser l'IA ?</h2></div><div class="form-card"><p class="inline-note">1. Copie le prompt FLASH V8 avec le bouton ci-dessus.</p><p class="inline-note">2. Colle-le dans ChatGPT, puis ajoute ton cours à la fin.</p><p class="inline-note">3. Demande à l'IA de respecter exactement le format.</p><p class="inline-note" style="margin-bottom:0">4. Copie le résultat complet et colle-le ici.</p></div></section>`;
 }
 
 function parseFlashText(text){
@@ -1212,7 +1214,7 @@ function bindCreateForm() {
   if (bulkForm) bulkForm.addEventListener('submit', async (event) => {
     event.preventDefault();
     const parsed = parseFlashText(new FormData(bulkForm).get('bulkText'));
-    if (!parsed.cards.length) return showToast('Aucune carte valide trouvée. Vérifie le format FLASH V7.');
+    if (!parsed.cards.length) return showToast('Aucune carte valide trouvée. Vérifie le format FLASH V8.');
     try {
       const decks = new Map();
       for (const item of parsed.cards) {
@@ -1269,7 +1271,7 @@ async function runFsrsOptimization() {
   if (status) status.textContent = `Analyse de ${stats.trainingObservations} observations sur ${stats.uniqueCards} cartes…`;
   if (progress) { progress.hidden = false; progress.value = 0; }
   try {
-    const worker = new Worker('./optimizer-worker.js?v=7.1.0');
+    const worker = new Worker('./optimizer-worker.js?v=8.0.0');
     optimizerWorker = worker;
     const result = await new Promise((resolve, reject) => {
       worker.onmessage = event => {
@@ -1368,7 +1370,7 @@ async function renderSettings() {
       <div class="form-actions"><button class="secondary-button" data-action="verify-storage">Vérifier le stockage</button></div></div>
     </section>
     <section class="section settings-section"><div class="section-head"><h2>Sauvegardes</h2></div><div class="form-card"><p class="inline-note">La sauvegarde inclut les cartes, leur progression et les fichiers audio, images et vidéos. Conserve le fichier exporté dans l'app Fichiers ou sur un autre support.</p><div class="form-actions" style="margin-top:15px"><button class="primary-button" data-action="export-backup">Exporter ma sauvegarde</button><button class="secondary-button" data-action="import-backup">Importer une sauvegarde</button></div></div></section>
-    <section class="section settings-section"><div class="section-head"><h2>À propos</h2></div><div class="form-card"><div class="stats-row"><span>Version</span><strong>FLASH 7.1.0</strong></div><div class="stats-row"><span>Algorithme</span><strong>FSRS-6.6.2 · JavaScript f32 + RNG ChaCha12</strong></div><div class="stats-row"><span>Mode hors ligne</span><strong style="color:var(--green)">Disponible après installation</strong></div><div class="stats-row" style="border:0"><span>Serveur de données</span><strong>Aucun</strong></div></div></section>
+    <section class="section settings-section"><div class="section-head"><h2>À propos</h2></div><div class="form-card"><div class="stats-row"><span>Version</span><strong>FLASH 8.0.0</strong></div><div class="stats-row"><span>Algorithme</span><strong>FSRS-6.6.2 · JavaScript f32 + RNG ChaCha12</strong></div><div class="stats-row"><span>Mode hors ligne</span><strong style="color:var(--green)">Disponible après installation</strong></div><div class="stats-row" style="border:0"><span>Serveur de données</span><strong>Aucun</strong></div></div></section>
     <section class="section"><button class="danger-button" data-action="erase-all">Supprimer toutes mes données</button></section>`);
   const retention = document.getElementById('desired-retention');
   retention?.addEventListener('input', () => { const output = document.getElementById('retention-value'); if (output) output.textContent = `${retention.value} %`; });
@@ -1551,6 +1553,8 @@ main.addEventListener('click', async (event) => {
     else if (action === 'review-setup') { reviewEarlyIds.clear();reviewStartedCardId=null;reviewStartedAt=0;reviewMode='spaced';reviewSetup=true;window.__flashReviewFilter=null;reviewRevealed=false;reviewOrder=[];activeReviewCardId=null;view='review';renderReview();document.querySelectorAll('.nav-item').forEach(b=>b.classList.toggle('active',b.dataset.view==='review')); }
     else if(action==='toggle-subject'){const sub=button.dataset.subject;expandedSubjects.has(sub)?expandedSubjects.delete(sub):expandedSubjects.add(sub);renderLibrary();}
     else if(action==='delete-subject'){await deleteSubject(button.dataset.subject);}
+    else if(action==='toggle-deck-suspension'){const deck=getDeck(button.dataset.id);if(!deck)return;deck.suspended=deck.suspended!==true;await dbPut('decks',deck);await refreshData({refreshLogs:false});showToast(deck.suspended?'Chapitre désactivé : ses cartes sont mises en pause.':'Chapitre réactivé : les échéances d’origine sont conservées.');if(selectedDeckId===deck.id)renderDeckDetail(deck.id);else renderLibrary();}
+    else if(action==='toggle-card-suspension'){const card=allCards.find(item=>item.id===button.dataset.id);if(!card)return;card.suspended=card.suspended!==true;await dbPut('cards',card);await refreshData({refreshLogs:false});showToast(card.suspended?'Carte mise en pause.':'Carte réactivée : son échéance d’origine est conservée.');renderDeckDetail(card.deckId);}
     else if(action==='save-exam'){const date=document.getElementById('exam-date')?.value||'';if(!date)return showToast('Choisis une date pour ce DS.');if(date<localDateInputValue())return showToast('La date du DS doit être aujourd’hui ou dans le futur.');const scopes=collectScopes('exam');const title=String(document.getElementById('exam-title')?.value||'').trim().slice(0,60)||'Devoir surveillé';const plan={id:uid(),date,title,scopes,allSubjects:scopes.length===0,campaignVersion:'fsrs6-projection-v1',createdAt:Date.now()};examPlans.push(plan);await dbPut('settings',{key:'examPlans',value:examPlans});showToast('Programme DS créé. La projection sera recalculée après chaque réponse.');renderReview();}
     else if(action==='save-scheduler-config'){const input=document.getElementById('desired-retention');const dsInput=document.getElementById('ds-retention');const learningInput=document.getElementById('learning-steps');const relearningInput=document.getElementById('relearning-steps');const maxInput=document.getElementById('maximum-interval');const rolloverInput=document.getElementById('day-rollover');const ignoreInput=document.getElementById('optimizer-ignore-before');schedulerSettings=normalizeSchedulerSettings({...schedulerSettings,desiredRetention:Number(input?.value||90)/100,dsRetention:Number(dsInput?.value||95)/100,learningSteps:parseStepInput(learningInput?.value, schedulerSettings.learningSteps),relearningSteps:parseStepInput(relearningInput?.value, schedulerSettings.relearningSteps),maximumInterval:clamp(Number(maxInput?.value||36500),1,36500),dayRolloverHour:clamp(Number(rolloverInput?.value||0),0,23),optimizerIgnoreBefore:ignoreInput?.value||''});await dbPut('settings',{key:'schedulerConfig',value:schedulerSettings});await refreshData();showToast(`Réglages FSRS enregistrés · rétention ${Math.round(schedulerSettings.desiredRetention*100)} %.`);renderSettings();}
     else if(action==='optimize-fsrs'){await runFsrsOptimization();}
@@ -1618,7 +1622,7 @@ async function init() {
     updateConnectionState();
     render();
     if ('serviceWorker' in navigator && location.protocol === 'https:') {
-      navigator.serviceWorker.register('./sw.js?v=7.1.0', { updateViaCache: 'none' }).catch((error) => console.warn('Service worker non enregistré :', error));
+      navigator.serviceWorker.register('./sw.js?v=8.0.0', { updateViaCache: 'none' }).catch((error) => console.warn('Service worker non enregistré :', error));
     }
     if (navigator.storage?.persist) {
       try { storagePersisted = await navigator.storage.persist(); } catch { storagePersisted = false; }
