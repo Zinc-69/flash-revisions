@@ -21,8 +21,8 @@ QUALITÉ PÉDAGOGIQUE
 - Le nombre de cartes dépend de la matière à apprendre ; ne fixe pas de quota arbitraire.
 
 MATHS ET SCIENCES — RÈGLE IMPÉRATIVE
-- Toutes les expressions mathématiques doivent être écrites en TeX/LaTeX compatible MathJax 3.2.1, et TOUJOURS entourées de délimiteurs : \(...\) dans une phrase, \[...\] pour une formule isolée.
-- Ne laisse JAMAIS une commande TeX brute sans délimiteur (ex. \theta seul). N'utilise pas les délimiteurs $...$ ou $$...$$.
+- Toutes les expressions mathématiques doivent être écrites en TeX/LaTeX compatible MathJax 3.2.1. Convention préférée : \( ... \) dans une phrase et \[ ... \] pour une formule isolée. Le moteur FLASH accepte aussi les cartes existantes en $ ... $ et $$ ... $$ et les normalise avant MathJax ; privilégie néanmoins la convention TeX avec antislash, plus sûre lorsqu'un texte contient des prix ou dollars.
+- Ne laisse JAMAIS une commande TeX brute sans délimiteur (ex. \theta seul). Pour un dollar monétaire, écris \$ ou formule explicitement le montant en texte.
 - Il n'existe aucun catalogue fermé de symboles : utilise librement les commandes TeX standard prises en charge par MathJax, lettres grecques, lettres calligraphiques et doubles, ensembles, flèches, accents, vecteurs, matrices, systèmes, sommes, produits, intégrales, limites, fractions, racines, indices, exposants, relations, opérateurs, tableaux alignés et environnements AMS.
 - Utilise uniquement des commandes standard ou des extensions activées dans MathJax ; n'invente aucune macro personnelle. En physique, privilégie les notations TeX standard. En chimie, utilise \(\ce{...}\) seulement pour les formules chimiques.
 - Chaque formule doit être équilibrée, contenir ses accolades et être complète. Les environnements (aligned, cases, matrix, pmatrix, bmatrix, etc.) doivent être ouverts et fermés dans la même formule.
@@ -70,9 +70,15 @@ let whiteStartedAt = 0;
 let whiteStartedCardId = null;
 const FSRS = window.FLASH_FSRS6;
 const EXAM_CAMPAIGN = window.FLASH_EXAM_CAMPAIGN;
+const MATH_DELIMITERS = window.FLASH_MATH_DELIMITERS;
+const ANKI_RNG = window.FLASH_ANKI_RNG;
+const FSRS_OPTIMIZER = window.FLASH_FSRS_OPTIMIZER;
 if (!FSRS || FSRS.VERSION !== 'FSRS-6.6.2-JS-f32') throw new Error('Le moteur FSRS-6.6.2 est introuvable.');
 if (!EXAM_CAMPAIGN || EXAM_CAMPAIGN.VERSION !== '1.0.0') throw new Error('Le planificateur de préparation DS est introuvable.');
-let schedulerSettings = { desiredRetention: 0.90, dsRetention: 0.95, learningSteps: [60, 600], relearningSteps: [600], dayRolloverHour: 4, maximumInterval: 36500 };
+if (!MATH_DELIMITERS || !ANKI_RNG || !FSRS_OPTIMIZER) throw new Error('Un module de compatibilité FLASH V7.1 est introuvable.');
+let schedulerSettings = { desiredRetention: 0.90, dsRetention: 0.95, learningSteps: [60, 600], relearningSteps: [600], dayRolloverHour: 4, maximumInterval: 36500, weights: Array.from(FSRS.DEFAULT_WEIGHTS), optimizerMeta: null, optimizerIgnoreBefore: '' };
+let optimizerBusy = false;
+let optimizerWorker = null;
 let whiteSession = { queue: [], currentId: null, attempted: 0, failed: [] };
 let expandedSubjects = new Set();
 const objectUrls = new Map();
@@ -210,7 +216,7 @@ async function refreshData({ refreshLogs = true } = {}) {
         && Number(events[events.length - 1].t) === Number(card.lastReviewedAt);
       if (complete) {
         let memory = null;
-        for (const event of events) memory = FSRS.step(memory, Number(event.g), Math.max(0, Number(event.e) || 0));
+        for (const event of events) memory = FSRS.step(memory, Number(event.g), Math.max(0, Number(event.e) || 0), schedulerSettings.weights);
         card.fsrsStability = memory.stability;
         card.fsrsDifficulty = memory.difficulty;
         card.memoryMigration = 'replayed-complete-history-v7';
@@ -230,6 +236,7 @@ async function refreshData({ refreshLogs = true } = {}) {
     if (card.schedulerState === 'learning' && !Number.isFinite(Number(card.learningRemaining))) { card.learningRemaining = 2; changed = true; }
     if (card.schedulerState === 'relearning' && !Number.isFinite(Number(card.learningRemaining))) { card.learningRemaining = 1; changed = true; }
     if (!card.schedulerVersion) { card.schedulerVersion = FSRS.VERSION; changed = true; }
+    if (!card.fsrsCardId) { card.fsrsCardId = ANKI_RNG.stableCardId(card.id).toString(); changed = true; }
     if (card.dueAt == null) { card.dueAt = Date.now(); changed = true; }
     if (changed) await dbPut('cards', card);
   }
@@ -342,22 +349,65 @@ function schedulerStateOf(card) {
   return 'new';
 }
 
+function normalizeStepSeconds(value, fallback) {
+  const raw = Array.isArray(value) ? value : fallback;
+  const steps = raw.map(item => Math.floor(Number(item))).filter(item => Number.isFinite(item) && item > 0 && item < 86400).slice(0, 4);
+  return steps.length ? steps : fallback.slice();
+}
+
+function parseStepInput(value, fallback) {
+  const tokens = String(value || '').trim().split(/[\s,;]+/).filter(Boolean);
+  if (!tokens.length) return fallback.slice();
+  const steps = [];
+  for (const token of tokens) {
+    const match = /^(\d+(?:[.,]\d+)?)(s|m|h)$/i.exec(token);
+    if (!match) throw new Error(`Étape invalide : ${token}. Utilise par exemple 30s, 1m ou 2h.`);
+    const amount = Number(match[1].replace(',', '.'));
+    const seconds = Math.round(amount * (match[2].toLowerCase() === 's' ? 1 : match[2].toLowerCase() === 'm' ? 60 : 3600));
+    if (!(seconds > 0 && seconds < 86400)) throw new Error('Les étapes d’apprentissage doivent être comprises entre 1 seconde et 23 h 59 min.');
+    steps.push(seconds);
+  }
+  if (steps.length > 4) throw new Error('Quatre étapes maximum sont autorisées.');
+  return steps;
+}
+
+function formatStepSeconds(steps) {
+  return steps.map(seconds => seconds % 3600 === 0 ? `${seconds / 3600}h` : seconds % 60 === 0 ? `${seconds / 60}m` : `${seconds}s`).join(' ');
+}
+
 function normalizeSchedulerSettings(value) {
   const source = value && typeof value === 'object' ? value : {};
+  const weights = Array.isArray(source.weights) && source.weights.length === 21 && source.weights.every(item => Number.isFinite(Number(item)))
+    ? FSRS_OPTIMIZER.clipParameters(source.weights.map(Number), normalizeStepSeconds(source.relearningSteps, [600]).length, true).map(FSRS.f32)
+    : Array.from(FSRS.DEFAULT_WEIGHTS);
   return {
     desiredRetention: clamp(Number(source.desiredRetention) || 0.90, 0.70, 0.97),
     dsRetention: clamp(Number(source.dsRetention) || 0.95, 0.75, 0.98),
-    learningSteps: [60, 600],
-    relearningSteps: [600],
+    learningSteps: normalizeStepSeconds(source.learningSteps, [60, 600]),
+    relearningSteps: normalizeStepSeconds(source.relearningSteps, [600]),
     dayRolloverHour: clamp(Number.isFinite(Number(source.dayRolloverHour)) ? Number(source.dayRolloverHour) : 4, 0, 23),
-    maximumInterval: clamp(Number(source.maximumInterval) || 36500, 1, 36500)
+    maximumInterval: clamp(Number(source.maximumInterval) || 36500, 1, 36500),
+    weights,
+    optimizerMeta: source.optimizerMeta && typeof source.optimizerMeta === 'object' ? source.optimizerMeta : null,
+    optimizerIgnoreBefore: /^\d{4}-\d{2}-\d{2}$/.test(String(source.optimizerIgnoreBefore || '')) ? String(source.optimizerIgnoreBefore) : ''
   };
+}
+
+function optimizerReviewLogs(logs) {
+  const cutoff = schedulerSettings.optimizerIgnoreBefore ? new Date(`${schedulerSettings.optimizerIgnoreBefore}T00:00:00`).getTime() : 0;
+  return logs.filter(log => log && log.k === 's' && [1,2,3,4].includes(Number(log.g)) && (!cutoff || Number(log.t) >= cutoff));
 }
 
 function buildExamCampaign(plan, now = Date.now()) {
   const cards = scopeCards(plan.scopes || [], Boolean(plan.allSubjects));
+  const weights = schedulerSettings.weights;
+  const weightedFSRS = {
+    step: (memory, grade, elapsed) => FSRS.step(memory, grade, elapsed, weights),
+    retrievability: (stability, elapsed) => FSRS.retrievability(stability, elapsed, weights),
+    nextInterval: (stability, retention) => FSRS.nextInterval(stability, retention, weights)
+  };
   return EXAM_CAMPAIGN.build(plan, cards, {
-    fsrs: FSRS,
+    fsrs: weightedFSRS,
     now,
     dayStart: schedulerDayStart,
     dateKey: timestamp => localDateInputValue(new Date(timestamp)),
@@ -482,24 +532,7 @@ function linksHTML(links) {
 }
 
 function renderRichText(value) {
-  const text = String(value ?? '');
-  const parts = [];
-  // Canonical V7 delimiters are \(...\) and \[...\]. Dollar delimiters are
-  // intentionally not parsed: they collide with currencies and ordinary text.
-  const pattern = /\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)/g;
-  let last = 0;
-  let match;
-  while ((match = pattern.exec(text))) {
-    parts.push(esc(text.slice(last, match.index)).replace(/\n/g, '<br>'));
-    const expression = esc(match[1] ?? match[2]);
-    const display = match[1] !== undefined;
-    parts.push(display
-      ? `<div class="math-block">\\[${expression}\\]</div>`
-      : `<span class="math-inline">\\(${expression}\\)</span>`);
-    last = pattern.lastIndex;
-  }
-  parts.push(esc(text.slice(last)).replace(/\n/g, '<br>'));
-  return parts.join('');
+  return MATH_DELIMITERS.render(String(value ?? ''), esc);
 }
 
 // Dynamic screens must wait for the real MathJax startup, not merely for the
@@ -734,27 +767,20 @@ function renderWhiteReview(){
 function clamp(value, min, max) { return Math.min(max, Math.max(min, value)); }
 
 function fsrsRetrievability(stability, elapsedDays) {
-  return FSRS.retrievability(stability, elapsedDays);
+  return FSRS.retrievability(stability, elapsedDays, schedulerSettings.weights);
 }
 
 function fsrsStatesForCard(card, now = Date.now()) {
   const memory = (Number(card.fsrsStability) > 0 && Number(card.fsrsDifficulty) > 0)
     ? { stability: Number(card.fsrsStability), difficulty: Number(card.fsrsDifficulty) }
     : null;
-  return FSRS.nextStates(memory, schedulerElapsedDays(card.lastReviewedAt, now), schedulerSettings.desiredRetention);
+  return FSRS.nextStates(memory, schedulerElapsedDays(card.lastReviewedAt, now), schedulerSettings.desiredRetention, schedulerSettings.weights);
 }
 
-function cardFuzzFactor(card) {
-  // Stable uniform-looking jitter keyed by card id and review count. Anki also
-  // seeds fuzz per card/repetition; this JS hash keeps retries deterministic,
-  // but is not Rust StdRng and is not bit-for-bit equivalent to Anki's seed.
-  const text = `${String(card?.id || '')}:${Math.max(0, Number(card?.totalReviews) || 0) + 1}`;
-  let x = 2166136261;
-  for (let i = 0; i < text.length; i += 1) x = Math.imul(x ^ text.charCodeAt(i), 16777619);
-  x = (x + 0x6D2B79F5) >>> 0;
-  let t = Math.imul(x ^ (x >>> 15), x | 1);
-  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+function cardFuzzFactor(card, forReschedule = false) {
+  // The PRNG/seed formula mirrors rand 0.10.3 StdRng (ChaCha12) used by Anki.
+  // FLASH stores a stable numeric surrogate because local card IDs are UUIDs.
+  return ANKI_RNG.cardFuzzFactor(card, forReschedule);
 }
 
 function intervalLabel(days) {
@@ -1144,9 +1170,10 @@ function bindCreateForm() {
       const previous = editingCardId ? allCards.find((card) => card.id === editingCardId) : null;
       const newQuestionMedia = await filesFromInput(manualForm.elements.questionMedia);
       const newAnswerMedia = await filesFromInput(manualForm.elements.answerMedia);
+      const cardId = previous?.id || uid();
       const card = {
         ...(previous || {}),
-        id: previous?.id || uid(), deckId: deck.id, question, answer,
+        id: cardId, fsrsCardId: previous?.fsrsCardId || ANKI_RNG.stableCardId(cardId).toString(), deckId: deck.id, question, answer,
         questionMedia: [...(previous?.questionMedia || []), ...newQuestionMedia],
         answerMedia: [...(previous?.answerMedia || []), ...newAnswerMedia],
         questionLinks: linkArray(form.get('questionLinks')),
@@ -1192,7 +1219,8 @@ function bindCreateForm() {
         const key = `${item.subject}\\u0000${item.chapter}`;
         let deck = decks.get(key);
         if (!deck) { deck = await findOrCreateDeck(item.subject, item.chapter); decks.set(key, deck); }
-        await dbPut('cards', { id: uid(), deckId: deck.id, question: item.question.trim(), answer: item.answer.trim(),
+        const cardId = uid();
+        await dbPut('cards', { id: cardId, fsrsCardId: ANKI_RNG.stableCardId(cardId).toString(), deckId: deck.id, question: item.question.trim(), answer: item.answer.trim(),
           questionMedia: [], answerMedia: [], questionLinks: [], answerLinks: [], tags: item.tags,
           createdAt: Date.now(), dueAt: Date.now(), interval: 0, easeFactor: 2.5, repetitions: 0,
           lapses: 0, totalReviews: 0, lastReviewedAt: null, schedulerState: 'new', learningRemaining: 0, schedulerVersion: FSRS.VERSION });
@@ -1220,8 +1248,71 @@ async function verifyLocalDatabase() {
   return Boolean(readBack && readBack.value === value.value);
 }
 
+async function runFsrsOptimization() {
+  if (optimizerBusy) return;
+  const allLogs = await dbGetAll('reviewLogs');
+  const logs = optimizerReviewLogs(allLogs);
+  const stats = FSRS_OPTIMIZER.summarize(logs);
+  if (!stats.canOptimize) {
+    showToast('Aucun historique FSRS exploitable. Réalise quelques révisions espacées avant de lancer l’optimisation.');
+    return;
+  }
+  if (!('Worker' in window)) {
+    showToast('Les Web Workers ne sont pas disponibles dans ce navigateur. Aucun paramètre n’a été modifié.');
+    return;
+  }
+  optimizerBusy = true;
+  const button = main.querySelector('[data-action="optimize-fsrs"]');
+  if (button) { button.disabled = true; button.textContent = 'Optimisation…'; }
+  const progress = document.getElementById('optimizer-progress');
+  const status = document.getElementById('optimizer-status');
+  if (status) status.textContent = `Analyse de ${stats.trainingObservations} observations sur ${stats.uniqueCards} cartes…`;
+  if (progress) { progress.hidden = false; progress.value = 0; }
+  try {
+    const worker = new Worker('./optimizer-worker.js?v=7.1.0');
+    optimizerWorker = worker;
+    const result = await new Promise((resolve, reject) => {
+      worker.onmessage = event => {
+        if (event.data?.type === 'progress') {
+          const p = event.data.progress || {};
+          if (progress) progress.value = Math.max(0, Math.min(1, Number(p.progress) || 0));
+          if (status) status.textContent = `Optimisation ${p.epoch || 0}/${p.epochs || 5}…`;
+        } else if (event.data?.type === 'done') resolve(event.data.result);
+        else if (event.data?.type === 'error') reject(new Error(event.data.message || 'Échec du calcul.'));
+      };
+      worker.onerror = event => reject(new Error(event.message || 'Le worker FSRS a échoué.'));
+      worker.postMessage({ reviewLogs: logs, numRelearningSteps: schedulerSettings.relearningSteps.length });
+    });
+    if (!result || !['full', 'initial-stability-only'].includes(result.status) || !Array.isArray(result.weights) || result.weights.length !== 21 || !result.weights.every(Number.isFinite)) {
+      if (status) status.textContent = result?.detail || 'Aucun paramètre utilisable n’a été calculé. Les anciens paramètres sont conservés.';
+      showToast(result?.detail || 'Optimisation annulée : paramètres non valides.');
+      return;
+    }
+    schedulerSettings = normalizeSchedulerSettings({ ...schedulerSettings, weights: result.weights, optimizerMeta: {
+      status: result.status, optimizedAt: new Date().toISOString(), observations: result.observations,
+      initializationObservations: result.initializationObservations, cards: stats.uniqueCards,
+      lossBefore: result.lossBefore ?? null, lossAfter: result.lossAfter ?? null,
+      ignoreBefore: schedulerSettings.optimizerIgnoreBefore || null, implementation: 'FLASH-JS-FSRS-RS-6.6.2-adaptation'
+    }});
+    await dbPut('settings', { key: 'schedulerConfig', value: schedulerSettings });
+    if (status) status.textContent = `${result.detail} Les échéances existantes n’ont pas été déplacées.`;
+    showToast(result.status === 'full' ? 'Paramètres FSRS personnalisés enregistrés.' : 'Stabilités initiales personnalisées enregistrées.');
+  } catch (error) {
+    console.error('Optimiseur FSRS :', error);
+    if (status) status.textContent = `${error.message} Les paramètres précédents sont conservés.`;
+    showToast('Optimisation échouée : aucun paramètre remplacé.');
+  } finally {
+    optimizerWorker?.terminate(); optimizerWorker = null; optimizerBusy = false;
+    if (view === 'settings') await renderSettings();
+  }
+}
+
 async function renderSettings() {
   const total = allCards.length;
+  const optimizerLogs = optimizerReviewLogs(await dbGetAll('reviewLogs'));
+  const optimizerStats = FSRS_OPTIMIZER.summarize(optimizerLogs);
+  const optimizerMeta = schedulerSettings.optimizerMeta;
+  const optimizerLabel = optimizerMeta?.status === 'full' ? 'Personnalisation complète (21 poids)' : optimizerMeta?.status === 'initial-stability-only' ? 'Stabilités initiales personnalisées' : 'Poids génériques FSRS-6';
   const due = getDueCards().length;
   const totalReviews = allCards.reduce((sum, card) => sum + (card.totalReviews || 0), 0);
   const mastered = allCards.filter((card) => (card.interval || 0) >= 21 && (card.repetitions || 0) >= 4).length;
@@ -1251,19 +1342,40 @@ async function renderSettings() {
       <div class="stat-grid"><div class="stat-card"><div class="stat-value">${total}</div><div class="stat-label">Cartes au total</div></div><div class="stat-card"><div class="stat-value">${totalReviews}</div><div class="stat-label">Révisions cumulées</div></div><div class="stat-card"><div class="stat-value">${reviewedToday}</div><div class="stat-label">Révisées aujourd'hui</div></div></div>
       <div class="form-card"><div class="stats-row"><strong>À réviser maintenant</strong><b style="color:var(--blue)">${due}</b></div><div class="stats-row"><span>Nouvelles cartes</span><strong>${newCards}</strong></div><div class="stats-row"><span>En cours d'apprentissage</span><strong>${learning}</strong></div><div class="stats-row" style="border:0"><span>Bien maîtrisées</span><strong style="color:var(--green)">${mastered}</strong></div><div class="progress-track"><div class="progress-fill" style="width:${total ? Math.round(mastered / total * 100) : 0}%"></div></div></div>
     </section>
-    <section class="section settings-section"><div class="section-head"><h2>Planification FSRS</h2><span class="eyebrow">MÉMOIRE</span></div><div class="form-card"><div class="stats-row"><span>Modèle</span><strong>FSRS-6 · poids de référence 6.6.2</strong></div><div class="field"><label for="desired-retention">Rétention recherchée : <strong id="retention-value">${Math.round(schedulerSettings.desiredRetention * 100)} %</strong></label><input id="desired-retention" type="range" min="70" max="97" step="1" value="${Math.round(schedulerSettings.desiredRetention * 100)}"><small>90 % est la valeur de départ recommandée. Une valeur plus élevée entraîne des révisions plus rapprochées.</small></div><div class="field"><label for="ds-retention">Rétention visée le jour du DS : <strong id="ds-retention-value">${Math.round(schedulerSettings.dsRetention * 100)} %</strong></label><input id="ds-retention" type="range" min="75" max="98" step="1" value="${Math.round(schedulerSettings.dsRetention * 100)}"><small>Cible distincte du calendrier FSRS. FLASH cherche à revoir à temps les cartes du programme dont le rappel prévu serait inférieur à ce seuil.</small></div><div class="stats-row"><span>Début du jour de révision</span><strong>${String(schedulerSettings.dayRolloverHour).padStart(2,'0')}:00</strong></div><button class="primary-button" data-action="save-scheduler-config">Enregistrer le réglage</button><p class="inline-note">Les étapes courtes sont alignées sur le fonctionnement Anki : 1 min puis 10 min pour l’apprentissage, et 10 min pour le réapprentissage. Les paramètres sont les valeurs de référence FSRS-6. Le journal des réponses est conservé localement. FLASH utilise les 21 poids de référence du modèle FSRS-6 ; il ne possède pas encore l'optimiseur personnel d'Anki. Le port JavaScript suit les équations et les transitions ciblées, mais n'est pas le binaire Rust officiel et ne promet pas une parité bit à bit. La campagne DS est une prévision distincte qui ne modifie ni stabilité, ni difficulté, ni échéance FSRS.</p></div></section>
+    <section class="section settings-section"><div class="section-head"><h2>Planification FSRS</h2><span class="eyebrow">MÉMOIRE</span></div><div class="form-card">
+      <div class="stats-row"><span>Modèle</span><strong>FSRS-6 · référence 6.6.2</strong></div>
+      <div class="stats-row"><span>Paramètres actifs</span><strong>${optimizerLabel}</strong></div>
+      <div class="field"><label for="desired-retention">Rétention recherchée : <strong id="retention-value">${Math.round(schedulerSettings.desiredRetention * 100)} %</strong></label><input id="desired-retention" type="range" min="70" max="97" step="1" value="${Math.round(schedulerSettings.desiredRetention * 100)}"><small>90 % est la valeur de départ recommandée. Une valeur plus élevée entraîne des révisions plus rapprochées.</small></div>
+      <div class="field"><label for="ds-retention">Rétention visée le jour du DS : <strong id="ds-retention-value">${Math.round(schedulerSettings.dsRetention * 100)} %</strong></label><input id="ds-retention" type="range" min="75" max="98" step="1" value="${Math.round(schedulerSettings.dsRetention * 100)}"><small>Cible distincte du calendrier FSRS. La campagne DS est recalculée après les réponses réelles.</small></div>
+      <div class="field"><label for="learning-steps">Étapes d’apprentissage</label><input id="learning-steps" type="text" value="${esc(formatStepSeconds(schedulerSettings.learningSteps))}" placeholder="1m 10m"><small>Durées séparées par espaces : 30s, 1m, 2h. Chaque étape doit rester inférieure à 24 h.</small></div>
+      <div class="field"><label for="relearning-steps">Étapes de réapprentissage</label><input id="relearning-steps" type="text" value="${esc(formatStepSeconds(schedulerSettings.relearningSteps))}" placeholder="10m"><small>Étapes utilisées après un oubli en révision.</small></div>
+      <div class="field"><label for="maximum-interval">Intervalle maximal (jours)</label><input id="maximum-interval" type="number" min="1" max="36500" step="1" value="${schedulerSettings.maximumInterval}"></div>
+      <div class="field"><label for="day-rollover">Début du jour de révision</label><input id="day-rollover" type="number" min="0" max="23" step="1" value="${schedulerSettings.dayRolloverHour}"><small>Heure locale, par défaut 4 h, comme dans Anki.</small></div>
+      <button class="primary-button" data-action="save-scheduler-config">Enregistrer les réglages</button>
+      <div class="section-head" style="margin-top:22px"><h3>Optimisation personnelle des paramètres</h3><span class="eyebrow">FSRS-6</span></div>
+      <div class="stats-row"><span>Observations exploitables</span><strong>${optimizerStats.trainingObservations}</strong></div>
+      <div class="stats-row"><span>Cartes dans l’échantillon</span><strong>${optimizerStats.uniqueCards}</strong></div>
+      <div class="field"><label for="optimizer-ignore-before">Ignorer les révisions antérieures au</label><input id="optimizer-ignore-before" type="date" value="${esc(schedulerSettings.optimizerIgnoreBefore || '')}"><small>Utile si les habitudes de réponse ou la provenance des anciennes cartes ont changé. Laisser vide pour utiliser tout l’historique admissible.</small></div>
+      <progress id="optimizer-progress" max="1" value="0" style="width:100%;height:8px" ${optimizerBusy ? '' : 'hidden'}></progress>
+      <p class="inline-note" id="optimizer-status">${optimizerMeta ? `Dernière optimisation : ${esc(new Date(optimizerMeta.optimizedAt).toLocaleString('fr-FR'))} · ${Number(optimizerMeta.observations)||0} observations. ${optimizerMeta.status === 'full' ? 'Les 21 paramètres ont été ajustés.' : 'Les quatre stabilités initiales ont été ajustées.'}` : 'Aucune optimisation personnelle enregistrée. Les poids génériques FSRS-6 sont utilisés.'} ${optimizerStats.trainingObservations === 0 ? 'Aucune observation exploitable : les poids génériques sont conservés.' : optimizerStats.trainingObservations < 8 ? 'Historique encore trop court pour un ajustement fiable ; FLASH vérifiera les conditions avant de modifier les poids.' : optimizerStats.trainingObservations < 64 ? 'Avec cet historique, seules les stabilités initiales seront ajustées.' : 'L’historique permet de tenter l’ajustement complet des 21 paramètres.'}</p>
+      ${optimizerMeta?.status === 'full' && Number.isFinite(Number(optimizerMeta.lossBefore)) && Number.isFinite(Number(optimizerMeta.lossAfter)) ? `<div class="stats-row"><span>Log-loss d’entraînement</span><strong>${Number(optimizerMeta.lossBefore).toFixed(3)} → ${Number(optimizerMeta.lossAfter).toFixed(3)}</strong></div>` : ''}
+      <div class="form-actions"><button class="secondary-button" data-action="optimize-fsrs" ${optimizerBusy || !optimizerStats.canOptimize ? 'disabled' : ''}>${optimizerBusy ? 'Optimisation en cours…' : 'Optimiser mes paramètres'}</button><button class="ghost-button" data-action="reset-fsrs-params" ${optimizerBusy || !optimizerMeta ? 'disabled' : ''}>Revenir aux poids génériques</button></div>
+      <p class="inline-note">L’optimisation est lancée manuellement, comme dans Anki, et s’exécute dans un Web Worker. Elle n’altère jamais les cartes, l’historique ou leurs échéances ; seuls les poids utilisés pour les prochaines réponses sont mis à jour. Pour l’instant, il s’agit d’une adaptation JavaScript locale de l’algorithme d’optimisation FSRS-RS 6.6.2 : ce n’est pas le binaire Rust officiel et les résultats ne sont pas garantis identiques bit à bit. Une optimisation mensuelle suffit généralement ; utilise « Encore » si tu as oublié et « Difficile » uniquement si tu as retrouvé la réponse.</p>
+    </div></section>
     <section class="section settings-section"><div class="section-head"><h2>Stockage sur cet iPhone</h2><span class="storage-status ${dbCheck ? 'ok' : 'bad'}">${dbCheck ? 'Vérifié' : 'À vérifier'}</span></div>
       <div class="form-card"><div class="stats-row"><span>Base de données locale</span><strong>${dbCheck ? 'IndexedDB actif' : 'Indisponible'}</strong></div><div class="stats-row"><span>Cartes enregistrées</span><strong>${total}</strong></div><div class="stats-row"><span>Fichiers médias</span><strong>${media.length} · ${formatBytes(mediaBytes)}</strong></div><div class="stats-row"><span>Journal des révisions</span><strong>${reviewLogCount} événements</strong></div><div class="stats-row"><span>Stockage navigateur utilisé</span><strong>${browserUsage}</strong></div><div class="stats-row" style="border:0"><span>Protection contre l'éviction</span><strong>${esc(persistedText)}</strong></div>
       <p class="inline-note">Chaque carte est enregistrée dans IndexedDB, le stockage local de Safari pour cette application. Le test ci-dessus écrit une donnée temporaire puis la relit depuis la base locale. Aucune carte ni aucun média n'est envoyé à un serveur. iOS garde toutefois le contrôle du stockage du navigateur : une suppression des données Safari ou du site peut effacer les cartes. Une sauvegarde reste indispensable.</p>
       <div class="form-actions"><button class="secondary-button" data-action="verify-storage">Vérifier le stockage</button></div></div>
     </section>
     <section class="section settings-section"><div class="section-head"><h2>Sauvegardes</h2></div><div class="form-card"><p class="inline-note">La sauvegarde inclut les cartes, leur progression et les fichiers audio, images et vidéos. Conserve le fichier exporté dans l'app Fichiers ou sur un autre support.</p><div class="form-actions" style="margin-top:15px"><button class="primary-button" data-action="export-backup">Exporter ma sauvegarde</button><button class="secondary-button" data-action="import-backup">Importer une sauvegarde</button></div></div></section>
-    <section class="section settings-section"><div class="section-head"><h2>À propos</h2></div><div class="form-card"><div class="stats-row"><span>Version</span><strong>FLASH 7.0.0</strong></div><div class="stats-row"><span>Algorithme</span><strong>FSRS-6.6.2 · port JavaScript f32</strong></div><div class="stats-row"><span>Mode hors ligne</span><strong style="color:var(--green)">Disponible après installation</strong></div><div class="stats-row" style="border:0"><span>Serveur de données</span><strong>Aucun</strong></div></div></section>
+    <section class="section settings-section"><div class="section-head"><h2>À propos</h2></div><div class="form-card"><div class="stats-row"><span>Version</span><strong>FLASH 7.1.0</strong></div><div class="stats-row"><span>Algorithme</span><strong>FSRS-6.6.2 · JavaScript f32 + RNG ChaCha12</strong></div><div class="stats-row"><span>Mode hors ligne</span><strong style="color:var(--green)">Disponible après installation</strong></div><div class="stats-row" style="border:0"><span>Serveur de données</span><strong>Aucun</strong></div></div></section>
     <section class="section"><button class="danger-button" data-action="erase-all">Supprimer toutes mes données</button></section>`);
   const retention = document.getElementById('desired-retention');
   retention?.addEventListener('input', () => { const output = document.getElementById('retention-value'); if (output) output.textContent = `${retention.value} %`; });
   const dsRetention = document.getElementById('ds-retention');
   dsRetention?.addEventListener('input', () => { const output = document.getElementById('ds-retention-value'); if (output) output.textContent = `${dsRetention.value} %`; });
+  const optimizeButton = main.querySelector('[data-action="optimize-fsrs"]');
+  if (optimizerBusy && optimizeButton) optimizeButton.disabled = true;
 }
 
 async function exportBackup() {
@@ -1323,6 +1435,7 @@ async function importBackupFile(file) {
     }
     if (!card.schedulerState) card.schedulerState = schedulerStateOf(card);
     if (!card.schedulerVersion) card.schedulerVersion = FSRS.VERSION;
+    if (!card.fsrsCardId) card.fsrsCardId = ANKI_RNG.stableCardId(card.id).toString();
     if (!Number.isFinite(Number(card.learningRemaining))) card.learningRemaining = card.schedulerState === 'relearning' ? 1 : (card.schedulerState === 'learning' ? 2 : 0);
     await dbPut('cards', card);
   }
@@ -1439,7 +1552,9 @@ main.addEventListener('click', async (event) => {
     else if(action==='toggle-subject'){const sub=button.dataset.subject;expandedSubjects.has(sub)?expandedSubjects.delete(sub):expandedSubjects.add(sub);renderLibrary();}
     else if(action==='delete-subject'){await deleteSubject(button.dataset.subject);}
     else if(action==='save-exam'){const date=document.getElementById('exam-date')?.value||'';if(!date)return showToast('Choisis une date pour ce DS.');if(date<localDateInputValue())return showToast('La date du DS doit être aujourd’hui ou dans le futur.');const scopes=collectScopes('exam');const title=String(document.getElementById('exam-title')?.value||'').trim().slice(0,60)||'Devoir surveillé';const plan={id:uid(),date,title,scopes,allSubjects:scopes.length===0,campaignVersion:'fsrs6-projection-v1',createdAt:Date.now()};examPlans.push(plan);await dbPut('settings',{key:'examPlans',value:examPlans});showToast('Programme DS créé. La projection sera recalculée après chaque réponse.');renderReview();}
-    else if(action==='save-scheduler-config'){const input=document.getElementById('desired-retention');const dsInput=document.getElementById('ds-retention');schedulerSettings=normalizeSchedulerSettings({...schedulerSettings,desiredRetention:Number(input?.value||90)/100,dsRetention:Number(dsInput?.value||95)/100});await dbPut('settings',{key:'schedulerConfig',value:schedulerSettings});await refreshData();showToast(`Rétention recherchée : ${Math.round(schedulerSettings.desiredRetention*100)} %.`);renderSettings();}
+    else if(action==='save-scheduler-config'){const input=document.getElementById('desired-retention');const dsInput=document.getElementById('ds-retention');const learningInput=document.getElementById('learning-steps');const relearningInput=document.getElementById('relearning-steps');const maxInput=document.getElementById('maximum-interval');const rolloverInput=document.getElementById('day-rollover');const ignoreInput=document.getElementById('optimizer-ignore-before');schedulerSettings=normalizeSchedulerSettings({...schedulerSettings,desiredRetention:Number(input?.value||90)/100,dsRetention:Number(dsInput?.value||95)/100,learningSteps:parseStepInput(learningInput?.value, schedulerSettings.learningSteps),relearningSteps:parseStepInput(relearningInput?.value, schedulerSettings.relearningSteps),maximumInterval:clamp(Number(maxInput?.value||36500),1,36500),dayRolloverHour:clamp(Number(rolloverInput?.value||0),0,23),optimizerIgnoreBefore:ignoreInput?.value||''});await dbPut('settings',{key:'schedulerConfig',value:schedulerSettings});await refreshData();showToast(`Réglages FSRS enregistrés · rétention ${Math.round(schedulerSettings.desiredRetention*100)} %.`);renderSettings();}
+    else if(action==='optimize-fsrs'){await runFsrsOptimization();}
+    else if(action==='reset-fsrs-params'){if(!confirm('Revenir aux poids FSRS-6 génériques ? Les cartes et leurs échéances ne seront pas modifiées.'))return;schedulerSettings=normalizeSchedulerSettings({...schedulerSettings,weights:Array.from(FSRS.DEFAULT_WEIGHTS),optimizerMeta:null});await dbPut('settings',{key:'schedulerConfig',value:schedulerSettings});showToast('Poids génériques FSRS-6 restaurés.');renderSettings();}
     else if(action==='delete-exam'){examPlans=examPlans.filter(plan=>plan.id!==button.dataset.id);await dbPut('settings',{key:'examPlans',value:examPlans});showToast('DS supprimé.');renderReview();}
     else if(action==='review-exam'){const plan=examPlans.find(item=>item.id===button.dataset.id);if(!plan)return;const cards=scopeCards(plan.scopes||[],Boolean(plan.allSubjects));if(!cards.length)return showToast('Aucune carte dans le programme de ce DS.');window.__flashReviewFilter=null;view='review';document.querySelectorAll('.nav-item').forEach(b=>b.classList.toggle('active',b.dataset.view==='review'));startSpacedSession(cards);}
     else if(action==='start-spaced'||action==='continue-spaced'){startSpacedSession();}
@@ -1503,7 +1618,7 @@ async function init() {
     updateConnectionState();
     render();
     if ('serviceWorker' in navigator && location.protocol === 'https:') {
-      navigator.serviceWorker.register('./sw.js?v=7.0.0', { updateViaCache: 'none' }).catch((error) => console.warn('Service worker non enregistré :', error));
+      navigator.serviceWorker.register('./sw.js?v=7.1.0', { updateViaCache: 'none' }).catch((error) => console.warn('Service worker non enregistré :', error));
     }
     if (navigator.storage?.persist) {
       try { storagePersisted = await navigator.storage.persist(); } catch { storagePersisted = false; }

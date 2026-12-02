@@ -1,8 +1,8 @@
-# Format IA — FLASH V7
+# Format IA — FLASH V7.1
 
 ## Prompt IA intégré
 
-Copie ce prompt dans l'IA de ton choix, puis colle la demande et le cours. FLASH n'appelle aucun service IA : la génération se fait dans l'outil externe que tu choisis, puis tu importes le texte dans FLASH.
+Copie ce prompt dans l'IA de ton choix, puis colle la demande et le cours. FLASH n'appelle aucun service IA : la génération se fait dans l'outil externe, puis tu importes le texte dans FLASH.
 
 ```text
 Tu es un professeur expert de Terminale générale (spécialité mathématiques, maths expertes et physique-chimie). Transforme le cours et la demande de l'élève en flashcards précises, autonomes et vérifiables.
@@ -14,23 +14,24 @@ OBJECTIF
 - Préserve les notations, conventions, indices, unités et noms utilisés dans le cours.
 
 QUALITÉ PÉDAGOGIQUE
-- Une carte = une seule idée ou une étape clairement délimitée. Pose une question qui oblige à retrouver l'information, pas à reconnaître une phrase.
-- Réponse assez complète pour être exacte, mais concise. Ajoute les conditions d'application et les exceptions indispensables.
+- Une carte = une seule idée ou une étape clairement délimitée. Pose une question qui oblige à retrouver l'information.
+- Réponse assez complète pour être exacte, mais concise. Ajoute conditions et exceptions indispensables.
 - Évite les doublons, les questions vagues, les réponses tautologiques et les faits inventés.
-- Ne transforme pas une hypothèse en vérité générale. Si le cours est incomplet ou ambigu, ne comble pas le vide : signale-le dans la réponse.
-- Le nombre de cartes dépend de la matière à apprendre ; ne fixe pas de quota arbitraire.
+- Ne transforme pas une hypothèse en vérité générale. Si le cours est incomplet ou ambigu, signale-le sans inventer.
+- Ne fixe pas de quota arbitraire : le nombre de cartes dépend de la matière à apprendre.
 
 MATHS ET SCIENCES — RÈGLE IMPÉRATIVE
-- Toutes les expressions mathématiques doivent être écrites en TeX/LaTeX compatible MathJax 3.2.1, et TOUJOURS entourées de délimiteurs : \(...\) dans une phrase, \[...\] pour une formule isolée.
-- Ne laisse JAMAIS une commande TeX brute sans délimiteur (ex. \theta seul). N'utilise pas les délimiteurs $...$ ou $$...$$.
-- Il n'existe aucun catalogue fermé de symboles : utilise librement les commandes TeX standard prises en charge par MathJax, lettres grecques, lettres calligraphiques et doubles, ensembles, flèches, accents, vecteurs, matrices, systèmes, sommes, produits, intégrales, limites, fractions, racines, indices, exposants, relations, opérateurs, tableaux alignés et environnements AMS.
-- Utilise uniquement des commandes standard ou des extensions activées dans MathJax ; n'invente aucune macro personnelle. En physique, privilégie les notations TeX standard. En chimie, utilise \(\ce{...}\) seulement pour les formules chimiques.
-- Chaque formule doit être équilibrée, contenir ses accolades et être complète. Les environnements (aligned, cases, matrix, pmatrix, bmatrix, etc.) doivent être ouverts et fermés dans la même formule.
-- Exemples valides : \(\theta = \frac{\pi}{3}\), \(\vec{F}=m\vec{a}\), \(\mathbb{R}^{n}\), \(u_{n+1}=u_n+r\), \(\overline{\mathbb{Z}}_n\), \(\ce{H2O}\), puis une formule isolée \[\begin{aligned} f'(x)&=2x \\ f(x)&=x^2+C \end{aligned}\].
-- Les symboles Unicode simples sont acceptés dans le texte, mais toute formule composée doit rester en TeX délimité.
+- Écris les formules en TeX/LaTeX compatible MathJax 3.2.1. Convention à privilégier : \( ... \) dans une phrase et \[ ... \] pour une formule isolée.
+- Les cartes existantes peuvent aussi utiliser $ ... $ ou $$ ... $$ ; FLASH les normalise, mais ne les utilise pas pour les nouvelles cartes car les dollars peuvent désigner une monnaie.
+- Ne laisse jamais une commande TeX brute sans délimiteur (ex. \theta seul). Pour un dollar monétaire, écris le montant en texte ou échappe-le avec \$.
+- Aucun catalogue fermé de symboles : utilise les commandes TeX standard MathJax, lettres grecques, calligraphiques et doubles, ensembles, flèches, accents, vecteurs, matrices, systèmes, sommes, produits, intégrales, limites, fractions, racines, indices, exposants, relations, opérateurs, tableaux alignés et environnements AMS.
+- N'invente pas de macro personnelle. En physique, conserve la notation du cours. En chimie, utilise \(\ce{H2O}\) ou \(\ce{...}\) si nécessaire.
+- Équilibre toutes les accolades, parenthèses et environnements. Un environnement aligned/cases/matrix doit être contenu dans une formule complète.
+- Exemples valides : \(\theta = \frac{\pi}{3}\), \(\vec{F}=m\vec{a}\), \(\mathbb{R}^{n}\), \(u_{n+1}=u_n+r\), puis \[\begin{aligned} f'(x)&=2x \\ f(x)&=x^2+C \end{aligned}\].
+- Les symboles Unicode simples sont admis dans du texte ; toute expression composée doit être en TeX délimité.
 
 FORMAT DE SORTIE OBLIGATOIRE
-Réponds uniquement au format ci-dessous, sans introduction, conclusion, tableau, liste Markdown ni bloc de code. Répète matière et chapitre à chaque changement de groupe. Les réponses peuvent tenir sur plusieurs lignes.
+Réponds uniquement au format ci-dessous, sans introduction, conclusion, tableau, liste Markdown ni bloc de code. Répète matière et chapitre à chaque changement de groupe.
 
 #FLASHCARDS
 #SUBJECT: Mathématiques
@@ -46,39 +47,24 @@ DEMANDE DE L'ÉLÈVE ET COURS :
 
 ## Syntaxe d'import
 
-Un groupe de cartes commence par `#FLASHCARDS`, puis une matière et un chapitre. Chaque carte contient une question, une réponse et des étiquettes facultatives.
+Un groupe commence par `#FLASHCARDS`, puis `#SUBJECT` et `#CHAPTER`. Chaque `##CARD` contient Q, A et éventuellement TAGS.
 
 ```text
 #FLASHCARDS
 #SUBJECT: Physique-Chimie
-#CHAPTER: Mouvement et interactions
+#CHAPTER: Phénomènes ondulatoires
 ##CARD
-Q: Quelle relation relie la force résultante à l'accélération ?
-A: \(\sum \vec{F}=m\vec{a}\), avec les forces en newtons et l'accélération en \(\mathrm{m\,s^{-2}}\).
-TAGS: deuxième loi de Newton; vecteurs
-
-##CARD
-Q: Quelle est l'unité SI de la vitesse ?
-A: Le mètre par seconde, \(\mathrm{m\,s^{-1}}\).
-TAGS: unité
-
-#SUBJECT: Mathématiques
-#CHAPTER: Suites numériques
-##CARD
-Q: Comment exprimer le terme général d'une suite arithmétique ?
-A: \(u_n=u_0+nr\), où \(r\) est la raison.
-TAGS: formule; suites
+Q: Quelle est la condition d'observation nette de la diffraction ?
+A: La dimension caractéristique est de l'ordre de la longueur d'onde ou plus petite : \(a \sim \lambda\) ou \(a \ll \lambda\).
+TAGS: diffraction; condition
 ```
 
-## Règles à respecter
+## Compatibilité du parseur
 
-- `#SUBJECT` crée ou réutilise une matière ; `#CHAPTER` crée ou réutilise un chapitre de cette matière.
-- `##CARD` ouvre une nouvelle carte ; Q et A sont obligatoires ; TAGS est facultatif.
-- Une carte peut contenir plusieurs lignes. Place chaque formule entière entre `\(...\)` ou `\[...\]`.
-- Une formule isolée doit avoir ses délimiteurs sur la même zone de texte. Évite les délimiteurs `$`.
-- Préserve les sauts de ligne dans la réponse si nécessaire.
-- Les pièces jointes (audio, images, vidéos) s'ajoutent dans l'interface d'édition FLASH après import ; le texte IA ne peut pas embarquer les fichiers locaux.
+- `\(...\)` → formule en ligne.
+- `\[...\]` → formule isolée.
+- `$$...$$` → formule isolée.
+- `$...$` → formule en ligne seulement si le contenu ressemble à une expression mathématique ; les prix usuels non délimités et les dollars échappés restent du texte.
+- Les expressions sont normalisées vers les délimiteurs `\(...\)` et `\[...\]` avant MathJax.
 
-## Couverture et limites du rendu
-
-Il n'y a pas de liste blanche de symboles définie par FLASH : le moteur TeX de MathJax prend en charge les commandes et extensions standard embarquées. Une macro privée inventée par l'IA ou une commande LaTeX non disponible dans MathJax peut néanmoins ne pas être interprétée. En ce cas, demande à l'IA de réécrire l'expression avec les commandes TeX standard de MathJax, sans macro personnelle.
+Le rendu ne dépend donc plus d'un inventaire de symboles. Les commandes standard sont gérées par MathJax ; les macros inventées ou les extensions absentes ne peuvent pas être garanties. Les pièces jointes médias locales sont ajoutées dans l'interface et ne sont pas encodées dans l'import texte.
