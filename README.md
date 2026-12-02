@@ -1,3 +1,9 @@
+## Correctif 7.1.1
+
+La configuration 7.1.0 activait `physics` alors que le bundle `tex-chtml-full.js` ne l’embarque pas. Cela pouvait empêcher MathJax de démarrer. V7.1.1 retire ce package non chargé et incrémente le cache Service Worker. Les cartes et la base locale ne sont pas modifiées.
+
+---
+
 # FLASH V7.1 — flashcards locales et révisions FSRS-6
 
 **Version :** 7.1.0 · **Date :** 1 décembre 2026  

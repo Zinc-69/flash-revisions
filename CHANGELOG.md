@@ -1,3 +1,10 @@
+## 7.1.1 — correctif de démarrage MathJax
+
+- Correction de la configuration MathJax : `tex-chtml-full.js` ne charge pas l’extension `physics` ; elle était pourtant déclarée dans `tex.packages`, ce qui pouvait faire échouer le démarrage du moteur.
+- Retrait de `physics` de la liste des packages actifs. Les extensions `mathtools` et `mhchem` restent disponibles via le bundle full.
+- Incrément du cache Service Worker et des versions de ressources vers 7.1.1 pour forcer le renouvellement des fichiers.
+- Aucune modification des cartes ni du schéma IndexedDB.
+
 # Journal des versions
 
 ## FLASH 7.1.0 — 1 décembre 2026

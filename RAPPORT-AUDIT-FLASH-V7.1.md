@@ -1,3 +1,13 @@
+## Addendum V7.1.1 — cause racine du moteur MathJax
+
+Le paquet `vendor/mathjax/tex-chtml-full.js` correspond au composant MathJax 3 `input/tex-full` + output CHTML. La documentation officielle précise que `input/tex-full` inclut les extensions TeX sauf `physics` et `colorv2`. Or `index.html` déclarait `physics` dans `tex.packages` sans charger le composant `[tex]/physics`. Cette incohérence de configuration est une cause directe et reproductible du démarrage impossible. Le correctif V7.1.1 retire `physics` de la liste active. Les commandes TeX standards utilisées dans les cartes (grec, relations, fractions, exposants, environnements AMS) et les extensions du bundle complet restent disponibles. Les commandes spécifiques du package LaTeX `physics` (par exemple `\dv`, `\qty`, `\vb`) ne sont pas garanties dans cette configuration. Pour les intégrer ultérieurement, il faudra embarquer réellement le composant `[tex]/physics`, le charger explicitement, puis gérer le conflit documenté avec `braket`.
+
+La documentation MathJax : https://docs.mathjax.org/en/v3.2/input/tex/extensions/physics.html et https://docs.mathjax.org/en/v3.2/components/input.html.
+
+Le cache Service Worker et les URL versionnées passent à 7.1.1 afin d’éviter que le navigateur conserve l’ancienne configuration. Aucun contenu de carte ni donnée IndexedDB n’est modifié.
+
+---
+
 # Rapport technique — FLASH V7.1.0
 
 **Date de l'audit :** 1 décembre 2026  
