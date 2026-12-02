@@ -1,3 +1,0 @@
-FLASH 8.0.0
-Refonte ergonomique et gestion de suspension réversible des cartes et chapitres.
-Moteur FSRS-6 conservé, aucun changement de modèle ni remise à zéro des échéances.
