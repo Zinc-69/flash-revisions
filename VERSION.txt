@@ -1,4 +1,0 @@
-FLASH 9.0.0
-Queue states (suspended / scheduled buried / user buried), sibling burial, leech threshold/action, FSRS-6 and mobile Liquid Glass refinement.
-Local database flash-local-v5, IndexedDB schema 5 (non-destructive).
-Compatibility statement: independent JavaScript scheduler port; official Anki Rust rslib scheduler is not bundled or certified bit-for-bit equivalent.
