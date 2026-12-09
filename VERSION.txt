@@ -1,0 +1,5 @@
+FLASH 10.0.0
+FSRS-7 dual-trace reference-equation engine (34 generic parameters) for new cards and cards replayed from complete histories.
+Legacy V9 cards with incomplete review history remain on FSRS-6.6.2 with preserved memory and 21 legacy weights; no fast trace is synthesized.
+Independent JavaScript implementation; official Rust/WASM scheduler and optimizer are not bundled.
+Local IndexedDB retained from V9; no rescheduling of due dates during model migration.
